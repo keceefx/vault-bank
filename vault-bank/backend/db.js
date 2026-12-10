@@ -1,0 +1,116 @@
+require('./config');
+const Database = require('better-sqlite3');
+const bcrypt = require('bcryptjs');
+const path = require('path');
+
+const db = new Database(process.env.DB_PATH || path.join(__dirname, 'vault.db'));
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL,
+    email         TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+    age           INTEGER,
+    phone         TEXT,
+    country       TEXT,
+    address       TEXT,
+    situation     TEXT,
+    created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  -- A sign-up waiting for its email code. No account exists until the code is entered.
+  CREATE TABLE IF NOT EXISTS pending_registrations (
+    email        TEXT PRIMARY KEY,
+    payload      TEXT NOT NULL,
+    code_hash    TEXT NOT NULL,
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    expires_at   INTEGER NOT NULL,
+    last_sent_at INTEGER NOT NULL
+  );
+
+  -- balance is in cents, and can never go below zero
+  CREATE TABLE IF NOT EXISTS accounts (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id        INTEGER NOT NULL UNIQUE REFERENCES users(id),
+    account_number TEXT NOT NULL UNIQUE,
+    balance        INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
+    currency       TEXT NOT NULL DEFAULT 'USD'
+  );
+
+  CREATE TABLE IF NOT EXISTS transactions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    amount     INTEGER NOT NULL CHECK (amount > 0),
+    type       TEXT NOT NULL CHECK (type IN ('deposit', 'admin_credit', 'admin_debit')),
+    note       TEXT DEFAULT '',
+    admin_id   INTEGER REFERENCES users(id),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS admin_logs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    admin_id    INTEGER NOT NULL REFERENCES users(id),
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    old_balance INTEGER NOT NULL,
+    new_balance INTEGER NOT NULL,
+    reason      TEXT DEFAULT '',
+    created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  -- The audit trail and the history can only be added to, never edited or deleted.
+  CREATE TRIGGER IF NOT EXISTS admin_logs_no_update BEFORE UPDATE ON admin_logs
+    BEGIN SELECT RAISE(ABORT, 'admin_logs is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS admin_logs_no_delete BEFORE DELETE ON admin_logs
+    BEGIN SELECT RAISE(ABORT, 'admin_logs is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS transactions_no_update BEFORE UPDATE ON transactions
+    BEGIN SELECT RAISE(ABORT, 'transactions is append-only'); END;
+  CREATE TRIGGER IF NOT EXISTS transactions_no_delete BEFORE DELETE ON transactions
+    BEGIN SELECT RAISE(ABORT, 'transactions is append-only'); END;
+`);
+
+db.prepare('DELETE FROM pending_registrations WHERE expires_at < ?').run(Date.now() - 24 * 60 * 60 * 1000);
+
+function newAccountNumber() {
+  const exists = db.prepare('SELECT 1 FROM accounts WHERE account_number = ?');
+  for (;;) {
+    let n = '';
+    for (let i = 0; i < 10; i++) n += Math.floor(Math.random() * 10);
+    if (!exists.get(n)) return n;
+  }
+}
+
+// Normal users get an account. Admins don't hold money.
+// Pass either `password` (hashed here) or an already-made `passwordHash`.
+const createUser = db.transaction(
+  ({ name, email, password, passwordHash, role, age = null, phone = null, country = null, address = null, situation = null }) => {
+    const hash = passwordHash || bcrypt.hashSync(password, 10);
+    const info = db
+      .prepare(
+        `INSERT INTO users (name, email, password_hash, role, age, phone, country, address, situation)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(name, email, hash, role, age, phone, country, address, situation);
+    const id = Number(info.lastInsertRowid);
+    if (role === 'user') {
+      db.prepare('INSERT INTO accounts (user_id, account_number) VALUES (?, ?)').run(id, newAccountNumber());
+    }
+    return { id, name, email, role, age, phone, country, address, situation };
+  }
+);
+
+// First run: create the admin account (never possible through the sign-up page).
+if (!db.prepare("SELECT 1 FROM users WHERE role = 'admin'").get()) {
+  const email = (process.env.ADMIN_EMAIL || 'admin@vaultbank.example').toLowerCase();
+  const password = process.env.ADMIN_PASSWORD || 'ChangeMe123!';
+  createUser({ name: 'Vault Admin', email, password, role: 'admin' });
+  console.log(`Admin account created: ${email}`);
+  if (!process.env.ADMIN_PASSWORD) {
+    console.log('Using the default admin password "ChangeMe123!". Set ADMIN_PASSWORD in .env before going online.');
+  }
+}
+
+module.exports = { db, createUser };

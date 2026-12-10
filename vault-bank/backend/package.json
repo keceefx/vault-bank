@@ -1,0 +1,21 @@
+{
+  "name": "vault-bank-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vault Bank demo backend (fake money only)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node test.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^13.2.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "nodemailer": "^10.6.5"
+  }
+}
