@@ -1,5 +1,5 @@
 // Every call to the backend goes through here.
-const API = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+const API = import.meta.env.VITE_API_URL || 'https://nuvpay-finance.onrender.com';
 
 let onUnauthorized = () => {};
 export const setUnauthorizedHandler = (fn) => {
