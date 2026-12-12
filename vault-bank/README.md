@@ -1,10 +1,11 @@
-# Vault Bank (demo)
+# Nuvpay
 
-A practice banking app. **All money is fake.** Nothing here moves real money.
+A banking app built for learning. Balances are numbers in a database.
 
-- Purple and white theme, light and dark mode, all amounts in US dollars
+- Black and steel theme (dark by default), light and dark mode, all amounts in US dollars
 - Sign up with an email code (OTP). A 10-digit account number is created when the code is correct
 - Users can add money and see their history. **Users cannot withdraw.** The Withdraw button shows how to contact customer care
+- When Withdrawal is ON, customers can attach a photo or PDF (up to 700 KB, 10 files each). The admin sees every file in the **Attachments** tab
 - The admin can send money in, deduct, or set any balance, at any time. Every change is saved in an activity log that cannot be edited or deleted
 
 ## What you need
@@ -40,17 +41,12 @@ Open the link it prints (usually http://localhost:5173).
 ## Log in as admin
 
 The admin account is created automatically the first time the backend starts, using `ADMIN_EMAIL` and `ADMIN_PASSWORD` from `backend/.env`.
-Default: `admin@vaultbank.example` / `ChangeMe123!`. **Change the password in `.env` before you put the app online.**
+Default: `admin@nuvpay.example` / `ChangeMe123!`. **Change the password in `.env` before you put the app online.**
 Nobody can become admin from the sign-up page.
 
-## Testing with a private group of friends
+## Keeping sign-up private
 
-By default the app shows a yellow "Demo app, fake money only" bar. For a group of testers who already know it is fake, you can hide it:
-
-1. In `frontend/`, copy `.env.example` to `.env` and set `VITE_SHOW_DEMO_NOTICE=false`. On a host like Vercel or Netlify, add the same setting there, then build again.
-2. In `backend/.env`, set `INVITE_CODE=` to a secret word and tell only your friends. Sign-up then asks for it, so strangers who find the link cannot open an account.
-
-The sign-up form asks for a phone number and address, so the invite code matters. Keep the app private while the label is hidden.
+The sign-up form asks for a phone number and address. In `backend/.env`, set `INVITE_CODE=` to a secret word and tell only the people you want. Sign-up then asks for it, so strangers who find the link cannot open an account.
 
 ## How the email code (OTP) works
 
@@ -59,7 +55,32 @@ The sign-up form asks for a phone number and address, so the invite code matters
 3. The person types the code. If it is right, the account and its account number are created. If it is wrong, they get 5 tries, then must ask for a new code.
 4. Codes expire after 10 minutes. A new code can be requested every 30 seconds.
 
-**Sending real emails:** fill in the `SMTP_*` lines in `backend/.env` (Brevo, Resend, Mailgun or a Gmail app password all work), and set `OTP_ON_SCREEN=false`. If you leave `SMTP_HOST` empty, the code is printed in the backend terminal instead.
+### Make the code go to email
+
+The email is sent **from the address in `MAIL_FROM`** (in `backend/.env`), through the mail service in the `SMTP_*` lines. If `SMTP_HOST` is empty, **no email is sent**: the code only appears in the backend window (or on the sign-up screen if `OTP_ON_SCREEN=true`). When the backend starts it prints one line saying which of these is happening.
+
+1. Make a free account with a mail service (Brevo, Resend, Mailgun, or Gmail with an "app password").
+2. In that service, verify the sender address you want people to see (for example `no-reply@your-domain.com`).
+3. Fill in `backend/.env`. Example for Brevo (your service shows you its own host, login and password):
+
+   ```
+   SMTP_HOST=smtp-relay.brevo.com
+   SMTP_PORT=587
+   SMTP_SECURE=false
+   SMTP_USER=your-login
+   SMTP_PASS=your-smtp-password
+   MAIL_FROM="Nuvpay <no-reply@your-domain.com>"
+   OTP_ON_SCREEN=false
+   ```
+   Gmail: `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USER` is your Gmail address, `SMTP_PASS` is an app password, and `MAIL_FROM` should be that same Gmail address.
+4. Test it without signing anyone up:
+
+   ```
+   cd backend
+   npm run check-email -- you@example.com
+   ```
+   It sends one test email, or tells you in plain words what is wrong (wrong password, can not reach the host, sender not verified).
+5. Restart the backend (`npm start`).
 
 ## Check that everything works
 
@@ -70,11 +91,10 @@ npm test
 
 This starts the server with a throwaway database and checks 72 rules: sign-up codes, wrong and expired codes, no withdrawals for users, admin-only routes, the activity log, and more.
 
-## Putting it online (still a demo)
+## Putting it online
 
 - **Backend:** Render, Railway or Fly.io. Set the same values as `.env.example` there. Use a persistent disk or the host's database, because free hosts can wipe a SQLite file on restart. Set `CLIENT_ORIGIN` to your app's web address.
 - **Frontend:** Vercel or Netlify. Set `VITE_API_URL` to your backend's web address, then run `npm run build`.
-- Do not use this as a real bank or tell anyone it is real. The money is only numbers in a database.
 
 ## Folders
 
@@ -84,6 +104,10 @@ backend/
   db.js                the database tables and the admin account
   mailer.js            sends the email code
   money.js             turns "10.50" into 1050 cents safely
+  attachments.js       photos and PDFs customers attach on the Withdraw screen
+  topup.js             the admin's top-up instruction + question boxes, and customers' saved answers
+  tokens.js            login tokens (a password change logs other devices out)
+  check-email.js       `npm run check-email` sends a test email
   middleware/          auth.js (logged in?) and adminOnly.js (is admin?)
   routes/              auth.js (sign-up, code, login), user.js, admin.js
   test.js              the checks
@@ -102,11 +126,33 @@ frontend/src/
 | pending_registrations | sign-ups waiting for their email code |
 | accounts | account number, balance in cents, currency (USD) |
 | transactions | deposits, admin credits, admin debits (cannot be edited or deleted) |
+| topup_answers | what customers typed in the top-up question boxes, with the questions as asked (cannot be edited or deleted) |
+| withdrawal_files | photos (JPG/PNG) and PDFs customers attached on the Withdraw screen (cannot be edited or deleted) |
 | admin_logs | who changed which balance, before and after, and why (cannot be edited or deleted) |
 
 ## If something goes wrong
 
 - **`npm install` fails with "node-gyp" or "gyp ERR" in the backend:** delete `backend/package-lock.json` and `backend/node_modules`, then run `npm install` again.
 - **The app says "Cannot reach the server":** the backend terminal is not running, or `VITE_API_URL` in the frontend points to the wrong address.
-- **No email code arrives:** set `OTP_ON_SCREEN=true` in `backend/.env` and restart the backend (stop with Ctrl+C, then `npm start`). Or read the code in the backend terminal.
-- **Forgot the admin password:** delete `backend/vault.db`, set a new `ADMIN_PASSWORD` in `.env`, and restart. This also erases all customers, so only do it on a demo.
+- **No email code arrives:** run `npm run check-email -- you@example.com` in `backend`. It says what is wrong. Until email is set up, you can set `OTP_ON_SCREEN=true` in `backend/.env` and restart the backend, or read the code in the backend terminal.
+- **Forgot the admin password:** if you can still log in, change it in the admin page under **Admin login**. If you can not, delete `backend/nuvpay.db`, set a new `ADMIN_PASSWORD` in `.env`, and restart. This also erases all customers, so only do it on a test copy.
+
+## Savings plans
+The **Savings** tab (next to Home) lets a customer lock money for 1 week (0.5%), 2 weeks (1.2%), 3 months (6%) or 6 months (14%). When the time is up the money plus interest returns to their balance automatically. Withdraw still goes to customer care. To test quickly, set `SAVINGS_DAY_SECONDS=60` in `backend/.env`. Rates are in `backend/savings.js`.
+
+The customer care email and phone can also be changed any time in the admin page, under the **Customer care** tab. Values saved there replace the ones in `.env`.
+
+## Withdrawal screen (admin)
+In the admin page, the **Withdrawal** tab has four text boxes and an **Enable / Disable** button.
+- **Enable:** when a customer taps Withdraw, they see your four boxes, in order. Empty boxes are skipped.
+- **Disable:** they see the customer care contact instead (email, phone, account number), as before.
+It is off until you press Enable. Changes apply the next time the customer opens Withdraw. The customer's balance is never changed by this screen.
+
+## Top-up questions (admin)
+In the admin page, the **Top-up** tab has an **Enable / Disable** button, an instruction box and three question boxes.
+- **Enable:** when a customer taps Add money, they see your instruction and one answer box for each question you wrote. They can type numbers, letters and symbols, then press **Save**. A question you leave empty hides its box. While this is ON the normal amount form is closed.
+- **Disable:** they see the normal amount form again, as before. Your wording is kept for next time.
+Everything customers save appears under **Answers received** on the same tab, with the question as it was asked (newest first). A customer can save up to 20 times.
+
+## Admin login (change email and password)
+In the admin page, the **Admin login** tab lets the admin change their own login email and/or password. The current password is always required. After a password change, every other device that was logged in as admin is logged out. Five wrong current-password tries in 15 minutes locks the form for a while. Changing the email here is safe: the `.env` admin is only created when there is no admin at all.
