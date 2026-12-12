@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, setUnauthorizedHandler } from './api';
-import { SHOW_DEMO_NOTICE } from './utils';
-import Header, { Logo } from './components/Header';
+import Header from './components/Header';
+import GlobalLoader, { Spinner } from './components/Spinner';
 import Auth from './pages/Auth';
 import Dashboard from './pages/Dashboard';
 import AdminPanel from './pages/AdminPanel';
@@ -34,7 +34,7 @@ export default function App() {
   if (loading) {
     page = (
       <div className="splash">
-        <Logo size={60} />
+        <Spinner size={48} />
       </div>
     );
   } else if (!user) {
@@ -44,7 +44,7 @@ export default function App() {
       <>
         <Header user={user} onLogout={logout} />
         <main className="container">
-          <AdminPanel />
+          <AdminPanel user={user} onUserChange={setUser} />
         </main>
       </>
     );
@@ -54,10 +54,8 @@ export default function App() {
 
   return (
     <>
-      {SHOW_DEMO_NOTICE && (
-        <div className="demo-banner">Demo app · Fake money only · Nothing here is real</div>
-      )}
       {page}
+      <GlobalLoader />
     </>
   );
 }

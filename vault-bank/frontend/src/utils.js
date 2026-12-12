@@ -30,9 +30,50 @@ export const initials = (n = '') =>
 // 10-digit account number shown as 012 345 6789 (copying still gives plain digits)
 export const spaced = (n = '') => n.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1 $2 $3');
 
-// Set VITE_SHOW_DEMO_NOTICE=false (in frontend/.env, or on your host) to hide the "demo" notices.
-// Only do that for a private group of testers who know the money is fake.
-export const SHOW_DEMO_NOTICE = import.meta.env.VITE_SHOW_DEMO_NOTICE !== 'false';
-
 // Must match the list in backend/routes/auth.js
 export const SITUATIONS = ['Student', 'Employed', 'Self-employed', 'Unemployed', 'Retired', 'Other'];
+
+// ---- Attachments (Withdraw screen) ----
+// Must match backend/attachments.js
+export const MAX_ATTACH_BYTES = 700 * 1024;
+
+export const fileSize = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+const readAsDataUrl = (file) =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('read failed'));
+    r.readAsDataURL(file);
+  });
+
+// Photos are shrunk to a JPEG (max 1600px) so they upload quickly and stay under the size limit.
+// PDFs are sent as they are. Returns { name, data } or throws an Error with a message to show.
+export async function prepareAttachment(file) {
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  if (isPdf) {
+    if (file.size > MAX_ATTACH_BYTES) throw new Error('That PDF is too large. The limit is 700 KB.');
+    return { name: file.name, data: await readAsDataUrl(file) };
+  }
+  if (!file.type.startsWith('image/')) throw new Error('Only photos and PDF files are allowed.');
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('That photo could not be read. Try another.'));
+      i.src = url;
+    });
+    const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    let data = canvas.toDataURL('image/jpeg', 0.8);
+    if (data.length * 0.75 > MAX_ATTACH_BYTES) data = canvas.toDataURL('image/jpeg', 0.5);
+    if (data.length * 0.75 > MAX_ATTACH_BYTES) throw new Error('That photo is too large. Try a smaller one.');
+    return { name: file.name.replace(/\.[^.]+$/, '') + '.jpg', data };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

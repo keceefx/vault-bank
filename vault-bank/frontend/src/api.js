@@ -1,5 +1,8 @@
+import { startLoading, stopLoading } from './loader';
+
 // Every call to the backend goes through here.
-const API = import.meta.env.VITE_API_URL || 'https://nuvpay-finance.onrender.com';
+// While a call runs, the spinner screen shows (pass `quiet: true` for small background calls).
+const API = (import.meta.env.VITE_API_URL || 'https://nuvpay-finance.onrender.com').replace(/\/+$/, '');
 
 let onUnauthorized = () => {};
 export const setUnauthorizedHandler = (fn) => {
@@ -7,7 +10,17 @@ export const setUnauthorizedHandler = (fn) => {
 };
 
 // `token` can be passed to use a login that is not saved yet (right after sign-up).
-export async function api(path, { method = 'GET', body, token: given } = {}) {
+export async function api(path, { method = 'GET', body, token: given, quiet = false } = {}) {
+  if (quiet) return request(path, { method, body, token: given });
+  startLoading();
+  try {
+    return await request(path, { method, body, token: given });
+  } finally {
+    stopLoading();
+  }
+}
+
+async function request(path, { method, body, token: given }) {
   const token = given || localStorage.getItem('token');
 
   let res;

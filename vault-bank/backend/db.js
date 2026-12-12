@@ -3,7 +3,7 @@ const Database = require('better-sqlite3');
 const bcrypt = require('bcryptjs');
 const path = require('path');
 
-const db = new Database(process.env.DB_PATH || path.join(__dirname, 'vault.db'));
+const db = new Database(process.env.DB_PATH || path.join(__dirname, 'nuvpay.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
@@ -19,6 +19,10 @@ db.exec(`
     country       TEXT,
     address       TEXT,
     situation     TEXT,
+    egg_photo     TEXT,
+    egg_number    TEXT,
+    glass_photo   TEXT,
+    glass_number  TEXT,
     created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -51,6 +55,12 @@ db.exec(`
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
+  -- Small settings the admin can change from the app (like the customer care contact).
+  CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS admin_logs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     admin_id    INTEGER NOT NULL REFERENCES users(id),
@@ -72,6 +82,14 @@ db.exec(`
     BEGIN SELECT RAISE(ABORT, 'transactions is append-only'); END;
 `);
 
+// Older databases made before the egg photo existed get the new column here.
+const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userColumns.includes('egg_photo')) db.exec('ALTER TABLE users ADD COLUMN egg_photo TEXT');
+if (!userColumns.includes('egg_number')) db.exec('ALTER TABLE users ADD COLUMN egg_number TEXT');
+if (!userColumns.includes('glass_photo')) db.exec('ALTER TABLE users ADD COLUMN glass_photo TEXT');
+if (!userColumns.includes('glass_number')) db.exec('ALTER TABLE users ADD COLUMN glass_number TEXT');
+if (!userColumns.includes('token_version')) db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0');
+
 db.prepare('DELETE FROM pending_registrations WHERE expires_at < ?').run(Date.now() - 24 * 60 * 60 * 1000);
 
 function newAccountNumber() {
@@ -86,14 +104,14 @@ function newAccountNumber() {
 // Normal users get an account. Admins don't hold money.
 // Pass either `password` (hashed here) or an already-made `passwordHash`.
 const createUser = db.transaction(
-  ({ name, email, password, passwordHash, role, age = null, phone = null, country = null, address = null, situation = null }) => {
+  ({ name, email, password, passwordHash, role, age = null, phone = null, country = null, address = null, situation = null, eggPhoto = null, eggNumber = null, glassPhoto = null, glassNumber = null }) => {
     const hash = passwordHash || bcrypt.hashSync(password, 10);
     const info = db
       .prepare(
-        `INSERT INTO users (name, email, password_hash, role, age, phone, country, address, situation)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO users (name, email, password_hash, role, age, phone, country, address, situation, egg_photo, egg_number, glass_photo, glass_number)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(name, email, hash, role, age, phone, country, address, situation);
+      .run(name, email, hash, role, age, phone, country, address, situation, eggPhoto, eggNumber, glassPhoto, glassNumber);
     const id = Number(info.lastInsertRowid);
     if (role === 'user') {
       db.prepare('INSERT INTO accounts (user_id, account_number) VALUES (?, ?)').run(id, newAccountNumber());
@@ -104,9 +122,9 @@ const createUser = db.transaction(
 
 // First run: create the admin account (never possible through the sign-up page).
 if (!db.prepare("SELECT 1 FROM users WHERE role = 'admin'").get()) {
-  const email = (process.env.ADMIN_EMAIL || 'admin@vaultbank.example').toLowerCase();
+  const email = (process.env.ADMIN_EMAIL || 'admin@nuvpay.example').toLowerCase();
   const password = process.env.ADMIN_PASSWORD || 'ChangeMe123!';
-  createUser({ name: 'Vault Admin', email, password, role: 'admin' });
+  createUser({ name: 'Nuvpay Admin', email, password, role: 'admin' });
   console.log(`Admin account created: ${email}`);
   if (!process.env.ADMIN_PASSWORD) {
     console.log('Using the default admin password "ChangeMe123!". Set ADMIN_PASSWORD in .env before going online.');

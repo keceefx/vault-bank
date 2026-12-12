@@ -2,12 +2,19 @@ import { useState } from 'react';
 import Icon from './Icons';
 
 export function Logo({ size = 30 }) {
+  // The N mark: a brushed-steel N on a black tile.
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
-      <rect x="2" y="2" width="28" height="28" rx="8" fill="var(--primary)" />
-      <circle cx="16" cy="16" r="7" fill="none" stroke="var(--primary-text)" strokeWidth="2.5" />
-      <circle cx="16" cy="16" r="2" fill="var(--primary-text)" />
-      <path d="M16 9v3M16 20v3M9 16h3M20 16h3" stroke="var(--primary-text)" strokeWidth="2" strokeLinecap="round" />
+    <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
+      <defs>
+        <linearGradient id="nv-steel" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#eef2f7" />
+          <stop offset="0.55" stopColor="#b3c0cf" />
+          <stop offset="1" stopColor="#7d8a99" />
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="96" height="96" rx="22" fill="#08090b" />
+      <rect x="2.5" y="2.5" width="95" height="95" rx="21.5" fill="none" stroke="#2a2f36" />
+      <path d="M31 72V28L69 72V28" fill="none" stroke="url(#nv-steel)" strokeWidth="9" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -40,7 +47,7 @@ export default function Header({ user, onLogout }) {
     <header className="header">
       <div className="brand">
         <Logo />
-        <span>Vault Bank</span>
+        <span>Nuvpay</span>
         {user?.role === 'admin' && <span className="chip admin">Admin</span>}
       </div>
       <div className="header-right">

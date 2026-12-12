@@ -1,22 +1,49 @@
 const express = require('express');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
 const { db, createUser } = require('../db');
 const { SECRET, OTP, INVITE_CODE } = require('../config');
 const { sendOtpEmail } = require('../mailer');
 const { tooMany, record } = require('../limiter');
+const { ENABLED: CAPTCHA_ON, createCaptcha, verifyCaptcha } = require('../captcha');
 
 const router = express.Router();
-const sign = (id) => jwt.sign({ id }, SECRET, { expiresIn: '12h' });
+const { sign } = require('../tokens');
 
 const SITUATIONS = ['Student', 'Employed', 'Self-employed', 'Unemployed', 'Retired', 'Other'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const HOUR = 60 * 60 * 1000;
 
-// Demo helper: when OTP_ON_SCREEN=true the code is also returned to the app and shown on screen,
-// so the demo works before you set up an email service. Leave it off for a real launch.
+// When OTP_ON_SCREEN=true the code is also returned to the app and shown on screen,
+// so sign-up works before an email service is set up. Leave it off for a real launch.
 const SHOW_CODE = process.env.OTP_ON_SCREEN === 'true';
+
+// Security picture check. Returns true when it is fine to carry on; otherwise it has already sent the error.
+function captchaPassed(req, res) {
+  if (!CAPTCHA_ON) return true;
+  const key = `captcha:${req.ip}`;
+  if (tooMany(key, 30, 15 * 60 * 1000)) {
+    res.status(429).json({ error: 'Too many wrong security checks. Try again in a few minutes.' });
+    return false;
+  }
+  if (!verifyCaptcha(req.body.captchaId, req.body.captchaAnswer)) {
+    record(key, 15 * 60 * 1000);
+    res.status(400).json({ error: 'The security check was wrong or expired. Please try the new one.' });
+    return false;
+  }
+  return true;
+}
+
+// A new security picture. The answer never leaves the server.
+router.get('/captcha', (req, res) => {
+  if (!CAPTCHA_ON) return res.json({ disabled: true });
+  if (tooMany(`captchaimg:${req.ip}`, 60, 15 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Too many requests. Try again in a few minutes.' });
+  }
+  record(`captchaimg:${req.ip}`, 15 * 60 * 1000);
+  res.set('Cache-Control', 'no-store');
+  res.json(createCaptcha());
+});
 
 const newCode = () => String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
 const hashCode = (email, code) => crypto.createHmac('sha256', SECRET).update(`${email}:${code}`).digest('hex');
@@ -35,6 +62,10 @@ function validateSignup(b) {
   const country = String(b.country || '').trim();
   const address = String(b.address || '').trim();
   const situation = String(b.situation || '').trim();
+  const eggPhoto = String(b.eggPhoto || '');
+  const eggNumber = String(b.eggNumber || '').trim(); // optional: only if the egg has a number
+  const glassPhoto = String(b.glassPhoto || '');
+  const glassNumber = String(b.glassNumber || '').trim(); // optional
 
   if (name.length < 2 || name.length > 80) return { error: 'Enter your full name' };
   if (!EMAIL_RE.test(email) || email.length > 120) return { error: 'Enter a valid email' };
@@ -43,9 +74,13 @@ function validateSignup(b) {
   if (country.length < 2 || country.length > 60) return { error: 'Enter your country' };
   if (address.length < 5 || address.length > 200) return { error: 'Enter your address' };
   if (!SITUATIONS.includes(situation)) return { error: 'Choose your current situation' };
+  if (!eggPhoto.startsWith('data:image/jpeg;base64,') || eggPhoto.length > 400000) return { error: 'Add a photo of your egg' };
+  if (eggNumber.length > 40) return { error: 'Egg number is too long' };
+  if (!glassPhoto.startsWith('data:image/jpeg;base64,') || glassPhoto.length > 400000) return { error: 'Add a photo of your glass' };
+  if (glassNumber.length > 40) return { error: 'Glass number is too long' };
   if (password.length < 8 || password.length > 72) return { error: 'Password must be 8 to 72 characters' };
 
-  return { value: { name, email, password, age, phone, country, address, situation } };
+  return { value: { name, email, password, age, phone, country, address, situation, eggPhoto, eggNumber, glassPhoto, glassNumber } };
 }
 
 function waitMessage(lastSentAt) {
@@ -59,6 +94,7 @@ router.post('/register/start', async (req, res) => {
   if (tooMany(`start:${req.ip}`, 10, HOUR)) {
     return res.status(429).json({ error: 'Too many sign-up attempts. Try again later.' });
   }
+  if (!captchaPassed(req, res)) return;
   if (INVITE_CODE) {
     if (tooMany(`invite:${req.ip}`, 10, HOUR)) {
       return res.status(429).json({ error: 'Too many wrong invite codes. Try again later.' });
@@ -104,7 +140,7 @@ router.post('/register/start', async (req, res) => {
     email: value.email,
     expires_in: OTP.ttlMs / 1000,
     resend_in: OTP.resendMs / 1000,
-    ...(SHOW_CODE ? { demo_code: code } : {}),
+    ...(SHOW_CODE ? { otp_code: code } : {}),
   });
 });
 
@@ -137,7 +173,7 @@ router.post('/register/resend', async (req, res) => {
     email,
     expires_in: OTP.ttlMs / 1000,
     resend_in: OTP.resendMs / 1000,
-    ...(SHOW_CODE ? { demo_code: code } : {}),
+    ...(SHOW_CODE ? { otp_code: code } : {}),
   });
 });
 
@@ -184,6 +220,7 @@ router.post('/login', (req, res) => {
   if (tooMany(`login:${req.ip}`, 10, 15 * 60 * 1000)) {
     return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
   }
+  if (!captchaPassed(req, res)) return;
 
   const email = emailOf(req.body);
   const password = String(req.body.password || '');

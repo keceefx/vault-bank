@@ -1,4 +1,4 @@
-// Tiny in-memory rate limiter. Good enough for a demo; use Redis or a proxy-level limit at scale.
+// Tiny in-memory rate limiter. Use Redis or a proxy-level limit at scale.
 const buckets = new Map();
 
 function recent(key, windowMs) {

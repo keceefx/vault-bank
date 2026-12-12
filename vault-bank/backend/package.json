@@ -1,13 +1,14 @@
 {
-  "name": "vault-bank-backend",
+  "name": "nuvpay-backend",
   "version": "1.0.0",
   "private": true,
-  "description": "Vault Bank demo backend (fake money only)",
+  "description": "Nuvpay backend",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node test.js"
+    "check-email": "node check-email.js",
+    "test": "node captcha.test.js && node test.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

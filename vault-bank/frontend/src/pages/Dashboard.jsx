@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import { SHOW_DEMO_NOTICE, dayLabel, firstName, greeting, initials, spaced, timeOnly, usd } from '../utils';
+import { dayLabel, firstName, fileSize, greeting, initials, prepareAttachment, spaced, timeOnly, usd, when } from '../utils';
 import { ThemeButton } from '../components/Header';
 import Icon from '../components/Icons';
+import { Spinner } from '../components/Spinner';
+import { withSpinner } from '../loader';
 import Sheet from '../components/Sheet';
 import CopyButton from '../components/CopyButton';
 import Notice from '../components/Notice';
 
-const TITLE = { deposit: 'Money added', admin_credit: 'Credit from Vault Bank', admin_debit: 'Debit by Vault Bank' };
-const isOut = (t) => t.type === 'admin_debit';
+const TITLE = { deposit: 'Money added', admin_credit: 'Credit from Nuvpay', admin_debit: 'Debit by Nuvpay', savings_lock: 'Moved to savings', savings_payout: 'Savings paid out' };
+const isOut = (t) => t.type === 'admin_debit' || t.type === 'savings_lock';
+const isSaving = (t) => t.type === 'savings_lock' || t.type === 'savings_payout';
 
 export default function Dashboard({ onLogout }) {
-  const [tab, setTab] = useState('home'); // home | activity | profile
+  const [tab, setTabNow] = useState('home'); // home | savings | activity | profile
+  const setTab = (next) => next !== tab && withSpinner(() => setTabNow(next), 300);
   const [me, setMe] = useState(null);
   const [account, setAccount] = useState(null);
   const [txs, setTxs] = useState([]);
@@ -53,6 +57,8 @@ export default function Dashboard({ onLogout }) {
   useEffect(() => {
     if (sheet) setToast(''); // do not leave a notice floating over an open panel
   }, [sheet]);
+
+  useEffect(() => { if (tab === 'home' || tab === 'activity') load(); }, [tab, load]); // pick up finished savings
 
   const closeSheet = useCallback(() => setSheet(null), []);
 
@@ -101,7 +107,7 @@ export default function Dashboard({ onLogout }) {
                 </div>
                 {number && <CopyButton text={number} className="on-card" />}
               </div>
-              <span className="bal-tag">USD · Vault Bank</span>
+              <span className="bal-tag">USD · Nuvpay{account && account.locked > 0 && !hidden ? ` · ${usd(account.locked)} in savings` : ''}</span>
             </section>
 
             <nav className="actions" aria-label="Quick actions">
@@ -139,6 +145,7 @@ export default function Dashboard({ onLogout }) {
           </>
         )}
 
+        {tab === 'savings' && <Savings account={account} onChange={load} setToast={setToast} />}
         {tab === 'activity' && <Activity txs={txs} />}
 
         {tab === 'profile' && (
@@ -147,7 +154,7 @@ export default function Dashboard({ onLogout }) {
       </main>
 
       <nav className="bottom-nav" aria-label="Main">
-        {[['home', 'Home', 'home'], ['activity', 'Activity', 'list'], ['profile', 'Profile', 'user']].map(([key, label, icon]) => (
+        {[['home', 'Home', 'home'], ['savings', 'Savings', 'piggy'], ['activity', 'Activity', 'list'], ['profile', 'Profile', 'user']].map(([key, label, icon]) => (
           <button key={key} aria-current={tab === key ? 'page' : undefined} onClick={() => setTab(key)}>
             <Icon name={icon} size={22} />
             <span>{label}</span>
@@ -167,7 +174,9 @@ export default function Dashboard({ onLogout }) {
       )}
       {(sheet === 'withdraw' || sheet === 'support') && (
         <Sheet title={sheet === 'withdraw' ? 'Withdraw money' : 'Customer care'} onClose={closeSheet}>
-          <CareCard support={support} number={number} withdraw={sheet === 'withdraw'} />
+          {sheet === 'withdraw'
+            ? <WithdrawView support={support} number={number} />
+            : <CareCard support={support} number={number} />}
         </Sheet>
       )}
 
@@ -196,8 +205,8 @@ function TxRow({ t, showDay = false }) {
 function Activity({ txs }) {
   const [filter, setFilter] = useState('all');
   const list = txs.filter((t) => filter === 'all' || (filter === 'in' ? !isOut(t) : isOut(t)));
-  const totalIn = txs.filter((t) => !isOut(t)).reduce((s, t) => s + t.amount, 0);
-  const totalOut = txs.filter(isOut).reduce((s, t) => s + t.amount, 0);
+  const totalIn = txs.filter((t) => !isOut(t) && !isSaving(t)).reduce((s, t) => s + t.amount, 0);
+  const totalOut = txs.filter((t) => isOut(t) && !isSaving(t)).reduce((s, t) => s + t.amount, 0);
 
   const groups = [];
   for (const t of list) {
@@ -234,6 +243,13 @@ function Activity({ txs }) {
 }
 
 function Profile({ me, number, support, onLogout, onSupport }) {
+  const [eggPhoto, setEggPhoto] = useState(null);
+  const [glassPhoto, setGlassPhoto] = useState(null);
+  useEffect(() => {
+    api('/me/egg-photo', { quiet: true }).then((d) => setEggPhoto(d.photo)).catch(() => {});
+    api('/me/glass-photo', { quiet: true }).then((d) => setGlassPhoto(d.photo)).catch(() => {});
+  }, []);
+
   return (
     <>
       <div className="profile-head">
@@ -250,6 +266,20 @@ function Profile({ me, number, support, onLogout, onSupport }) {
         <Row label="Country" value={me?.country} />
         <Row label="Situation" value={me?.situation} />
         <Row label="Address" value={me?.address} />
+        {me?.egg_number && <Row label="Egg number" value={me.egg_number} />}
+        {eggPhoto && (
+          <div className="row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+            <span className="muted">Egg photo</span>
+            <img src={eggPhoto} alt="Your egg" style={{ width: '100%', borderRadius: 12 }} />
+          </div>
+        )}
+        {me?.glass_number && <Row label="Glass number" value={me.glass_number} />}
+        {glassPhoto && (
+          <div className="row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+            <span className="muted">Glass photo</span>
+            <img src={glassPhoto} alt="Your glass" style={{ width: '100%', borderRadius: 12 }} />
+          </div>
+        )}
       </section>
 
       <section className="list-card">
@@ -270,7 +300,6 @@ function Profile({ me, number, support, onLogout, onSupport }) {
       <button className="btn ghost block" onClick={onLogout}>
         <Icon name="logout" size={18} /> Log out
       </button>
-      {SHOW_DEMO_NOTICE && <p className="center muted small-text">Vault Bank demo · Fake money only</p>}
     </>
   );
 }
@@ -284,6 +313,72 @@ const Row = ({ label, value, extra }) => (
 );
 
 function AddMoney({ onClose, onDone }) {
+  // The admin decides what this sheet shows: the normal amount form (default) or an instruction with question boxes.
+  const [cfg, setCfg] = useState(undefined); // undefined = still loading
+
+  useEffect(() => {
+    let alive = true;
+    api('/topup', { quiet: true })
+      .then((d) => alive && setCfg(d))
+      .catch(() => alive && setCfg({ enabled: false })); // if it cannot load, show the normal form
+    return () => { alive = false; };
+  }, []);
+
+  if (cfg === undefined) {
+    return (
+      <Sheet title="Add money" onClose={onClose}>
+        <div style={{ display: 'grid', placeItems: 'center', padding: 24 }}><Spinner /></div>
+      </Sheet>
+    );
+  }
+  if (cfg.enabled) {
+    return (
+      <Sheet title="Add money" onClose={onClose}>
+        <TopupQuestions cfg={cfg} />
+      </Sheet>
+    );
+  }
+  return <AmountForm onClose={onClose} onDone={onDone} />;
+}
+
+// The admin's instruction, then one box per question. Boxes take any text: numbers, letters and symbols.
+function TopupQuestions({ cfg }) {
+  const [answers, setAnswers] = useState(() => [1, 2, 3].map((n) => (cfg.last ? cfg.last[n - 1] : '')));
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const setAt = (slot) => (e) => setAnswers((a) => a.map((v, i) => (i === slot - 1 ? e.target.value : v)));
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      await api('/topup/answers', { method: 'POST', body: { answers }, quiet: true });
+      setMsg({ kind: 'ok', text: 'Saved. Our team can see your answers.' });
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+
+  return (
+    <form onSubmit={save} className="stack">
+      {cfg.instruction && <div className="wd-box" style={{ whiteSpace: 'pre-wrap' }}>{cfg.instruction}</div>}
+      {cfg.questions.map((q) => (
+        <div className="field" key={q.slot}>
+          <label htmlFor={`tq-${q.slot}`}>{q.text}</label>
+          <input id={`tq-${q.slot}`} type="text" maxLength={300} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+            value={answers[q.slot - 1]} onChange={setAt(q.slot)} required />
+        </div>
+      ))}
+      <Notice msg={msg} />
+      {cfg.questions.length > 0 && <button className="btn block" disabled={busy}>{busy && <Spinner small />}{busy ? 'Saving...' : 'Save'}</button>}
+    </form>
+  );
+}
+
+// The normal "type an amount" form (shown whenever the admin has the question boxes turned OFF).
+function AmountForm({ onClose, onDone }) {
   const [amount, setAmount] = useState('');
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -318,9 +413,186 @@ function AddMoney({ onClose, onDone }) {
           ))}
         </div>
         <Notice msg={msg} />
-        <button className="btn block" disabled={busy}>{busy ? 'Adding...' : 'Add money'}</button>
+        <button className="btn block" disabled={busy}>{busy && <Spinner small />}{busy ? 'Adding...' : 'Add money'}</button>
       </form>
     </Sheet>
+  );
+}
+
+const pct = (bps) => `${(bps / 100).toFixed(bps % 100 ? 1 : 0)}%`;
+const left = (ms) => {
+  const m = Math.max(0, Math.ceil(ms / 60000));
+  if (m >= 2880) return `${Math.ceil(m / 1440)} days left`;
+  if (m >= 120) return `${Math.ceil(m / 60)} hours left`;
+  return `${Math.max(m, 1)} min left`;
+};
+
+// Savings plans: lock money for a fixed time, get it back with interest.
+function Savings({ account, onChange, setToast }) {
+  const [info, setInfo] = useState(null);
+  const [plan, setPlan] = useState('w1');
+  const [amount, setAmount] = useState('');
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try { setInfo(await api('/savings')); } catch (e) { setMsg({ kind: 'error', text: e.message }); }
+  }, []);
+  useEffect(() => {
+    refresh();
+    const t = setInterval(() => { refresh(); onChange(); }, 30000); // pick up finished plans
+    return () => clearInterval(t);
+  }, [refresh, onChange]);
+
+  const chosen = info && info.plans.find((p) => p.id === plan);
+  const cents = Math.round(parseFloat(amount) * 100);
+  const preview = chosen && cents > 0 ? Math.floor((cents * chosen.rate_bps) / 10000) : null;
+
+  async function start(e) {
+    e.preventDefault();
+    setBusy(true); setMsg(null);
+    try {
+      await api('/savings', { method: 'POST', body: { plan, amount } });
+      setAmount('');
+      setToast('Savings plan started.');
+      await Promise.all([refresh(), onChange()]);
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+
+  const now = Date.now();
+  return (
+    <>
+      <h1 className="page-title">Savings</h1>
+      <div className="sum">
+        <span className="muted small-text">Available to save</span>
+        <strong>{account ? usd(account.balance) : '...'}</strong>
+        <span className="muted small-text">In savings: {usd(info ? info.locked : 0)}</span>
+      </div>
+
+      <form onSubmit={start} className="stack" style={{ marginTop: 14 }}>
+        <ul className="plan-list">
+          {(info ? info.plans : []).map((p) => (
+            <li key={p.id}>
+              <button type="button" className={`plan${plan === p.id ? ' best' : ''}`} onClick={() => setPlan(p.id)} aria-pressed={plan === p.id}>
+                <span className="plan-top"><strong>{p.name}</strong><span className="plan-rate">{pct(p.rate_bps)}</span></span>
+                <span className="muted small-text">Get back your money plus {pct(p.rate_bps)} after {p.name.toLowerCase()}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="field">
+          <label htmlFor="sv-amt">Amount to save (USD)</label>
+          <div className="amount-field">
+            <span>$</span>
+            <input id="sv-amt" inputMode="decimal" placeholder="0.00" required value={amount} onChange={(e) => setAmount(e.target.value)} />
+          </div>
+          <span className="muted small-text">
+            {preview !== null ? `You will get back ${usd(cents + preview)} (${usd(preview)} interest).` : `Smallest amount: ${usd(info ? info.min : 1000)}`}
+          </span>
+        </div>
+        <Notice msg={msg} />
+        <button className="btn block" disabled={busy || !info}>{busy && <Spinner small />}{busy ? 'Starting...' : 'Start saving'}</button>
+        <p className="muted small-text">Saved money is locked until the plan ends, then paid back to your balance automatically.</p>
+      </form>
+
+      <h2 className="sec-title" style={{ marginTop: 20 }}>My savings</h2>
+      {info && info.savings.length === 0 ? (
+        <div className="empty"><p>No savings plans yet.</p></div>
+      ) : (
+        <ul className="plan-list">
+          {(info ? info.savings : []).map((s) => (
+            <li key={s.id} className="plan">
+              <span className="plan-top">
+                <strong>{s.plan}</strong>
+                <span className={s.status === 'paid' ? 'muted small-text' : 'plan-tag'}>{s.status === 'paid' ? 'Paid out' : left(s.matures_at - now)}</span>
+              </span>
+              <span>{usd(s.principal)} <span className="muted small-text">+ {usd(s.interest)} interest at {pct(s.rate_bps)}</span></span>
+              <span className="muted small-text">{s.status === 'paid' ? 'Paid back to your balance' : `Pays ${usd(s.principal + s.interest)} on ${new Date(s.matures_at).toLocaleDateString()}`}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+// Withdraw screen. Asks the server each time it opens, so the admin's on/off switch applies at once.
+// On: the admin's four boxes. Off (or if it cannot be loaded): the customer care contact.
+function WithdrawView({ support, number }) {
+  const [w, setW] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    api('/withdrawal', { quiet: true })
+      .then((d) => alive && setW(d))
+      .catch(() => alive && setW({ enabled: false, boxes: [] }));
+    return () => { alive = false; };
+  }, []);
+
+  if (!w) return <div className="stack"><Spinner /></div>;
+  if (!w.enabled || w.boxes.every((b) => !b)) return <CareCard support={support} number={number} withdraw />;
+
+  return (
+    <div className="stack">
+      {w.boxes.map((text, i) => text && <div className="wd-box" key={i}>{text}</div>)}
+      <Attach />
+    </div>
+  );
+}
+
+// Lets the customer attach a photo or a PDF. The admin sees every file in the admin page.
+function Attach() {
+  const [files, setFiles] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    api('/withdrawal/files', { quiet: true })
+      .then((d) => alive && setFiles(d.files))
+      .catch(() => alive && setFiles([]));
+    return () => { alive = false; };
+  }, []);
+
+  async function pick(e) {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    setMsg(null);
+    setBusy(true);
+    try {
+      const { name, data } = await prepareAttachment(file);
+      const d = await api('/withdrawal/files', { method: 'POST', body: { name, data }, quiet: true });
+      setFiles(d.files);
+      setMsg({ kind: 'ok', text: 'Sent. Our team can see your file.' });
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+
+  return (
+    <div className="attach">
+      <strong>Attach a file</strong>
+      <span className="muted small-text">A photo (JPG or PNG) or a PDF, up to 700 KB each.</span>
+      <label className="btn ghost block attach-btn" aria-disabled={busy}>
+        {busy ? <Spinner small /> : <Icon name="up" size={18} />}{busy ? 'Sending...' : 'Choose photo or PDF'}
+        <input type="file" accept="image/*,application/pdf,.pdf" onChange={pick} disabled={busy} className="sr-only" aria-label="Choose a photo or PDF to attach" />
+      </label>
+      <Notice msg={msg} />
+      {files && files.length > 0 && (
+        <ul className="file-list">
+          {files.map((f) => (
+            <li key={f.id}>
+              <span className="file-tag">{f.mime === 'application/pdf' ? 'PDF' : 'IMG'}</span>
+              <span className="grow file-name">{f.name}<span className="muted small-text">{fileSize(f.size)} · {when(f.created_at)}</span></span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

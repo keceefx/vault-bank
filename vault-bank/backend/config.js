@@ -9,7 +9,7 @@ if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
 
 // Where users are sent when they want to withdraw. Shown in the app.
 const SUPPORT = {
-  email: process.env.SUPPORT_EMAIL || 'support@vaultbank.example',
+  email: process.env.SUPPORT_EMAIL || 'support@nuvpay.example',
   phone: process.env.SUPPORT_PHONE || '',
 };
 
