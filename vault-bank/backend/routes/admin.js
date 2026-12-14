@@ -7,6 +7,8 @@ const { getSupport, setSupport } = require('../support');
 const { getWithdrawal, setWithdrawal, MAX_LEN } = require('../withdrawal');
 const { listAll, getOne } = require('../attachments');
 const { getTopup, setTopup, listAnswers } = require('../topup');
+const topups = require('../topups');
+const { getTiers, setTiers, effectiveLimit, overLimitMessage, holdings, setCustomerLimit } = require('../tiers');
 const bcrypt = require('bcryptjs');
 const { sign } = require('../tokens');
 const { tooMany, record } = require('../limiter');
@@ -37,7 +39,7 @@ const clean = (s) => String(s || '').trim().slice(0, 300);
 const findAccount = (accountNumber) =>
   db
     .prepare(
-      `SELECT a.id, a.user_id, a.account_number, a.balance, u.name
+      `SELECT a.id, a.user_id, a.account_number, a.balance, a.tier, a.limit_cents, u.name
          FROM accounts a JOIN users u ON u.id = a.user_id
         WHERE a.account_number = ?`
     )
@@ -53,6 +55,11 @@ const adjust = db.transaction((adminId, account, compute, reason) => {
 
   if (newBalance < 0) throw new HttpError(400, 'Insufficient balance');
   if (delta === 0) throw new HttpError(400, 'That would not change the balance');
+  // Adding money can never push a customer past their limit. (Taking money out is always allowed.)
+  if (delta > 0) {
+    const over = overLimitMessage(account, holdings(account) + delta, { who: `${account.name}'s` });
+    if (over) throw new HttpError(400, `${over.text} Raise their limit first, or send a smaller amount.`);
+  }
 
   db.prepare('UPDATE accounts SET balance = ? WHERE id = ?').run(newBalance, account.id);
   db.prepare('INSERT INTO transactions (account_id, amount, type, note, admin_id) VALUES (?, ?, ?, ?, ?)')
@@ -172,17 +179,70 @@ router.put('/topup', handle((req) => {
 // Everything customers answered, newest first, with the questions as they were asked.
 router.get('/topup-answers', handle(() => ({ answers: listAnswers() })));
 
+// Tier settings: should customers be asked for the egg/glass details (ON/OFF), and the Tier 1 limit.
+router.get('/tiers', handle(() => {
+  const t = getTiers();
+  return { enabled: t.enabled, tier1Limit: t.tier1Limit };
+}));
+router.put('/tiers', handle((req) => {
+  const r = setTiers(req.body || {});
+  if (r.error) throw new HttpError(400, r.error);
+  return r;
+}));
+
+// ---- Top-up requests: customers ask, the admin approves or declines ----
+// ?status=pending returns only the waiting ones. `pending` is always the number waiting.
+router.get('/topup-requests', handle((req) => ({
+  requests: topups.listAdmin(req.query && req.query.status === 'pending' ? 'pending' : 'all'),
+  pending: topups.pendingCount(),
+})));
+
+// Approve: optional `amount` (change it before approving) and `note` (a detail the customer sees).
+router.post('/topup-requests/:id/approve', handle((req) => {
+  const r = topups.approve(req.user.id, req.params.id, req.body || {});
+  if (r.error) throw new HttpError(r.status, r.error);
+  return r;
+}));
+
+router.post('/topup-requests/:id/decline', handle((req) => {
+  const r = topups.decline(req.user.id, req.params.id, req.body || {});
+  if (r.error) throw new HttpError(r.status, r.error);
+  return r;
+}));
+
+// Lock or unlock Top-up and/or Withdraw for ONE customer. Nobody else is affected.
+router.put('/users/:id/locks', handle((req) => {
+  const id = Number(req.params.id);
+  if (!db.prepare("SELECT id FROM users WHERE id = ? AND role = 'user'").get(id)) throw new HttpError(404, 'Customer not found');
+  const r = topups.setLocks(id, req.body || {});
+  if (r.error) throw new HttpError(r.status, r.error);
+  return r;
+}));
+
+// One customer's tier and limit. `limit` empty = use the tier's normal limit (Tier 1: the Tier 1 limit, Tier 2: none).
+router.put('/users/:id/limit', handle((req) => {
+  const id = Number(req.params.id);
+  const user = db.prepare("SELECT id FROM users WHERE id = ? AND role = 'user'").get(id);
+  if (!user) throw new HttpError(404, 'Customer not found');
+  const r = setCustomerLimit(id, { tier: req.body?.tier, limit: req.body?.limit });
+  if (r.error) throw new HttpError(400, r.error);
+  const a = db.prepare('SELECT id, tier, limit_cents FROM accounts WHERE user_id = ?').get(id);
+  return { tier: a.tier, limit_cents: a.limit_cents, limit: effectiveLimit(a), held: holdings(a) };
+}));
+
 router.get(
   '/users',
   handle(() => ({
     users: db
       .prepare(
         `SELECT u.id, u.name, u.email, u.age, u.phone, u.country, u.address, u.situation, u.egg_number, u.glass_number, u.created_at,
-                a.account_number, a.balance
+                a.account_number, a.balance, a.tier, a.limit_cents, a.topup_locked, a.withdraw_locked, a.id AS account_id
            FROM users u JOIN accounts a ON a.user_id = u.id
           WHERE u.role = 'user' ORDER BY u.id DESC`
       )
-      .all(),
+      .all()
+      // limit_cents = the custom limit (null if none). limit = what actually applies (null = no limit).
+      .map(({ account_id, topup_locked, withdraw_locked, ...u }) => ({ ...u, topup_locked: Boolean(topup_locked), withdraw_locked: Boolean(withdraw_locked), limit: effectiveLimit(u), held: holdings({ id: account_id }) })),
   }))
 );
 

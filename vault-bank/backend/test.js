@@ -129,6 +129,38 @@ async function main() {
     check('bad email rejected', r.status === 400);
     check('no code was sent for any of those', (await codeFor(email)) === null);
 
+    console.log('Country list and phone number rules');
+    {
+      const { COUNTRIES, checkPhone, findCountry } = require('./countries');
+      r = await call('/countries');
+      check('public country list: flag-ready rows with code and digit rules', r.status === 200 && r.data.countries.length === COUNTRIES.length && r.data.countries.every((c) => /^[A-Z]{2}$/.test(c.iso) && /^\+\d{1,4}$/.test(c.dial) && c.min >= 3 && c.max >= c.min && c.max <= 15 - (c.dial.length - 1)), r.data.countries && r.data.countries[0]);
+      check('every country is listed once', new Set(COUNTRIES.map((c) => c.iso)).size === COUNTRIES.length && new Set(COUNTRIES.map((c) => c.name)).size === COUNTRIES.length);
+      check('country found by full name or by code', findCountry('Nigeria').iso === 'NG' && findCountry('ng').name === 'Nigeria' && findCountry('Atlantis') === undefined);
+      const ok = (phone, hint, expected) => { const x = checkPhone(phone, hint); return x.phone === expected; };
+      check('Nigeria: 10 digits accepted', ok('+234 8012345678', 'NG', '+234 8012345678'));
+      check('Nigeria: the home 0 is dropped (0801... = 801...)', ok('0801 234 5678', 'NG', '+234 8012345678') && ok('+234 (0) 801-234-5678'.replace('(0) ', '0'), 'NG', '+234 8012345678'));
+      check('Nigeria: 9 digits refused, message says how many are needed', /10 digits/.test(checkPhone('+234 801234567', 'NG').error || '') && /entered 9/.test(checkPhone('+234 801234567', 'NG').error));
+      check('Nigeria: 11 digits refused', !!checkPhone('+234 80123456789', 'NG').error);
+      check('Ghana: 9 digits accepted, 10 refused', ok('+233 244123456', 'GH', '+233 244123456') && !!checkPhone('+233 2441234567', 'GH').error);
+      check('US and Canada: 10 digits', ok('+1 555 123 4567', 'US', '+1 5551234567') && !!checkPhone('+1 555 123 456', 'CA').error);
+      check('UK accepts 9 or 10 digits, not 8 or 11', ok('+44 7911123456', 'GB', '+44 7911123456') && ok('+44 791112345', 'GB', '+44 791112345') && !!checkPhone('+44 79111234', 'GB').error && !!checkPhone('+44 79111234567', 'GB').error);
+      check('number must start with the picked country\'s code', /must start with \+233/.test(checkPhone('+234 8012345678', 'GH').error || ''));
+      check('code shared by several countries is understood (+1, +44, +7)', ok('+1 5551234567', undefined, '+1 5551234567') && ok('+7 9123456789', 'RU', '+7 9123456789') && ok('+7 9123456789', 'KZ', '+7 9123456789'));
+      check('unknown code refused', !!checkPhone('+999 123456789', undefined).error);
+      for (const bad of ['abc', '', '+234 80123x5678', '+234 8012345678 ext 5', '++234 8012345678', '+234-801-234-5678-9']) {
+        check(`junk phone refused: ${JSON.stringify(bad)}`, !!checkPhone(bad, 'NG').error);
+      }
+      check('number without a code is read as the picked country\'s', ok('8012345678', 'NG', '+234 8012345678') && !!checkPhone('8012345678', undefined).error);
+      check('every country has sane rules (never more than 15 digits in total)', COUNTRIES.every((c) => (c.dial.length - 1) + c.max <= 15 && c.min >= 3));
+    }
+    const nb = (over) => profile('phone-rule@test.example', over);
+    r = await call('/register/start', { method: 'POST', body: nb({ phone: '+234 801234567', country: 'Nigeria', phoneCountry: 'NG' }) });
+    check('sign-up refuses a Nigerian number with 9 digits', r.status === 400 && /10 digits/.test(r.data.error), r.data);
+    r = await call('/register/start', { method: 'POST', body: nb({ country: 'Atlantis' }) });
+    check('sign-up refuses a country that is not on the list', r.status === 400 && /country/i.test(r.data.error), r.data);
+    r = await call('/register/start', { method: 'POST', body: nb({ phone: '+233 244123456', country: 'Nigeria', phoneCountry: 'NG' }) });
+    check('sign-up refuses a phone code that does not match the phone country picked', r.status === 400 && /must start with \+234/.test(r.data.error), r.data);
+
     console.log('Invite code (private testing)');
     r = await call('/config');
     check('app can tell an invite code is needed', r.status === 200 && r.data.inviteRequired === true, r.data);
@@ -219,16 +251,28 @@ async function main() {
     r = await call('/balance');
     check('balance needs login', r.status === 401);
 
+    // A top-up is now a REQUEST. This helper asks as the customer, then approves as the admin, and answers
+    // like the old instant deposit did (200 + the new balance). Refusals at request time come back unchanged.
+    let adminTokenCache = null;
+    const adminTok = async () => (adminTokenCache ||= (await call('/login', { method: 'POST', body: ADMIN })).data.token);
+    const deposit = async (token, amount) => {
+      const q = await call('/deposit', { method: 'POST', token, body: { amount } });
+      if (q.status !== 201) return q;
+      const a = await call(`/admin/topup-requests/${q.data.request.id}/approve`, { method: 'POST', token: await adminTok(), body: {} });
+      if (a.status !== 200) return a;
+      return call('/balance', { token });
+    };
+
     console.log('User money rules');
     r = await call('/balance', { token: alice });
     check('new account starts at $0.00', r.data.balance === 0 && r.data.currency === 'USD', r.data);
     const accountNumber = r.data.account_number;
     check('account number is 10 digits', /^\d{10}$/.test(accountNumber), accountNumber);
 
-    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '25.50' } });
+    r = await deposit(alice, '25.50');
     check('deposit $25.50 -> 2550 cents', r.status === 200 && r.data.balance === 2550, r.data);
     for (const bad of ['-5', '0', 'abc', '1.234', '', '1e3', '99999999999']) {
-      r = await call('/deposit', { method: 'POST', token: alice, body: { amount: bad } });
+      r = await deposit(alice, bad);
       check(`deposit "${bad}" rejected`, r.status === 400, r.data);
     }
     r = await call('/balance', { token: alice });
@@ -259,7 +303,7 @@ async function main() {
     r = await call('/admin/users', { token: admin });
     const row = r.data.users.find((u) => u.account_number === accountNumber);
     check('admin sees users with balances', r.status === 200 && row, r.data);
-    check('admin sees customer details', row && row.name === 'Alice Tester' && row.age === 25 && row.phone === '+1 555 123 4567' && row.address === '12 Test Street, Lagos' && row.situation === 'Student', row);
+    check('admin sees customer details', row && row.name === 'Alice Tester' && row.age === 25 && row.phone === '+1 5551234567' && row.address === '12 Test Street, Lagos' && row.situation === 'Student', row);
 
     r = await call(`/admin/users/${row.id}/egg-photo`, { token: admin });
     check('admin sees customer egg photo', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
@@ -295,7 +339,8 @@ async function main() {
     check('history has deposit, admin_credit, admin_debit',
       types.has('deposit') && types.has('admin_credit') && types.has('admin_debit'), [...types]);
     r = await call('/admin/logs', { token: admin });
-    check('3 admin actions logged', r.data.logs.length === 3, r.data.logs.length);
+    // 3 balance changes by the admin + 1 for approving Alice's $25.50 top-up
+    check('4 admin actions logged (3 changes + 1 top-up approval)', r.data.logs.length === 4, r.data.logs.length);
     const last = r.data.logs[0];
     check('latest log has old/new balance', last.old_balance === 10500 && last.new_balance === 50000, last);
 
@@ -444,7 +489,7 @@ async function main() {
     check('admin turns top up questions ON', r.status === 200 && r.data.enabled && r.data.instruction === 'Send the amount, then answer below.', r.data);
     r = await call('/topup', { token: alice });
     check('customer sees the instruction + only the 2 written questions', r.data.enabled && r.data.instruction.startsWith('Send the amount') && r.data.questions.length === 2 && r.data.questions[1].slot === 2 && r.data.last === null, r.data);
-    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '5' } });
+    r = await deposit(alice, '5');
     check('amount form is closed while questions are ON', r.status === 403, r.data);
 
     const SYMBOLS = ['#12-34 $%^&*()_+=[]{};:,./?', '😀 +234 (801) <b>x</b> & "q" \'s\''];
@@ -481,8 +526,363 @@ async function main() {
     check('OFF keeps the admin\'s wording for next time', r.data.instruction === 'New wording' && r.data.questions[2] === 'Third one', r.data);
     r = await call('/topup/answers', { method: 'POST', token: alice, body: { answers: ['a', 'b', 'c'] } });
     check('OFF: saving answers is closed', r.status === 400, r.data);
-    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '1' } });
+    r = await deposit(alice, '1');
     check('OFF: the old amount form works again', r.status === 200, r.data);
+
+    console.log('Tiers, limits and optional egg/glass details');
+    const NO_DETAILS = { eggPhoto: '', eggNumber: '', glassPhoto: '', glassNumber: '' };
+    const signup = async (mail, over = {}) => {
+      let x = await call('/register/start', { method: 'POST', body: profile(mail, { name: 'Test ' + mail.split('@')[0], ...over }) });
+      if (x.status !== 200) return { start: x };
+      const code = await codeFor(mail);
+      x = await call('/register/verify', { method: 'POST', body: { email: mail, code } });
+      return { start: x, token: x.data && x.data.token };
+    };
+    const rowOf = async (mail) => (await call('/admin/users', { token: admin })).data.users.find((u) => u.email === mail);
+    const setLimit = (id, body) => call(`/admin/users/${id}/limit`, { method: 'PUT', token: admin, body });
+    const ALL4 = { eggPhoto: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==', eggNumber: 'E-9', glassPhoto: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==', glassNumber: 'G-9' };
+
+    r = await call('/config');
+    check('sign-up is told to ask for the optional details (feature ON by default)', r.data.tiersEnabled === true && r.data.tier1Limit === 5000000, r.data);
+    r = await call('/register/start', { method: 'POST', body: profile('part@test.example', { eggPhoto: ALL4.eggPhoto, eggNumber: '', glassPhoto: '', glassNumber: '' }) });
+    check('partly filled details are refused with a Tier 2 hint', r.status === 400 && /Tier 2/.test(r.data.error), r.data);
+    r = await call('/register/start', { method: 'POST', body: profile('part@test.example', { eggNumber: '   ' }) });
+    check('a blank number counts as missing', r.status === 400, r.data);
+
+    const dave = 'dave@test.example';
+    const D = await signup(dave, NO_DETAILS);
+    check('sign up with all four details left empty works', D.start.status === 201 && D.token, D.start.data);
+    r = await call('/me', { token: D.token });
+    check('no details -> Tier 1 with a $50,000 limit and an upgrade offer', r.data.account.tier === 1 && r.data.account.limit === 5000000 && r.data.canUpgrade === true, r.data);
+    const E = await signup('erin@test.example', {});
+    r = await call('/me', { token: E.token });
+    check('all four details -> Tier 2, no limit, no upgrade offer', r.data.account.tier === 2 && r.data.account.limit === null && r.data.canUpgrade === false, r.data);
+    r = await deposit(E.token, '200000');
+    check('Tier 2 can hold more than $50,000', r.status === 200 && r.data.balance === 20000000, r.data);
+
+    // --- Tier 1 limit ---
+    r = await deposit(D.token, '50000');
+    check('Tier 1 can reach exactly $50,000', r.status === 200 && r.data.balance === 5000000, r.data);
+    r = await deposit(D.token, '0.01');
+    check('one cent more is refused, and the message offers Tier 2', r.status === 400 && /limit of \$50,000\.00/.test(r.data.error) && /Upgrade to Tier 2/.test(r.data.error), r.data);
+    r = await call('/savings', { method: 'POST', token: D.token, body: { plan: 'w1', amount: '100' } });
+    check('locking money in savings is not "adding" money', r.status === 201, r.data);
+    r = await deposit(D.token, '0.01');
+    check('money locked in savings still counts toward the limit', r.status === 400, r.data);
+    r = await call('/savings', { token: D.token });
+    const dPlan = r.data.savings[0];
+    raw.prepare('UPDATE savings SET matures_at = ? WHERE id = ?').run(Date.now() - 1000, dPlan.id);
+    r = await call('/balance', { token: D.token });
+    check('savings payout (with interest) is never blocked by the limit', r.data.balance === 5000050 && r.data.locked === 0, r.data);
+    const dRow = await rowOf(dave);
+    check('admin list shows tier, effective limit and what the customer holds', dRow.tier === 1 && dRow.limit === 5000000 && dRow.limit_cents === null && dRow.held === 5000050, dRow);
+    r = await call('/admin/send', { method: 'POST', token: admin, body: { accountNumber: dRow.account_number, amount: '1', reason: 'test' } });
+    check('admin cannot send money past a customer\'s limit', r.status === 400 && /Raise their limit first/.test(r.data.error), r.data);
+
+    // --- admin controls one customer ---
+    r = await setLimit(dRow.id, { tier: 1, limit: '60000' });
+    check('admin raises one customer\'s limit to $60,000', r.status === 200 && r.data.limit === 6000000 && r.data.limit_cents === 6000000, r.data);
+    r = await call('/admin/send', { method: 'POST', token: admin, body: { accountNumber: dRow.account_number, amount: '5000', reason: 'test' } });
+    check('...and then the admin can send money again', r.status === 200, r.data);
+    r = await deposit(D.token, '5000');
+    check('...but the customer cannot go past the new $60,000 either', r.status === 400 && /\$60,000\.00/.test(r.data.error), r.data);
+    r = await setLimit(dRow.id, { tier: 1, limit: '100' });
+    check('admin lowers it below what they hold (allowed)', r.status === 200 && r.data.limit === 10000 && r.data.held > r.data.limit, r.data);
+    r = await deposit(D.token, '1');
+    check('over a lowered limit: customer cannot add more', r.status === 400, r.data);
+    r = await call('/admin/deduct', { method: 'POST', token: admin, body: { accountNumber: dRow.account_number, amount: '10', reason: 'test' } });
+    check('...but taking money out is still allowed', r.status === 200, r.data);
+    r = await call('/balance', { token: D.token });
+    check('the customer keeps their money (nothing is taken back)', r.data.balance === 5500050 - 1000, r.data);
+    r = await setLimit(dRow.id, { tier: 2, limit: '' });
+    check('admin sets Tier 2 with no custom limit = unlimited', r.status === 200 && r.data.limit === null && r.data.limit_cents === null, r.data);
+    r = await deposit(D.token, '1000');
+    check('unlimited customer can add money', r.status === 200, r.data);
+    r = await setLimit(dRow.id, { tier: 1, limit: null });
+    check('back to Tier 1 with the normal limit', r.status === 200 && r.data.limit === 5000000, r.data);
+
+    for (const [name, body] of [['tier 3', { tier: 3, limit: '' }], ['tier as text', { tier: '2', limit: '' }], ['limit text', { tier: 1, limit: 'abc' }], ['limit zero', { tier: 1, limit: '0' }], ['negative limit', { tier: 1, limit: '-5' }], ['limit over $1,000,000', { tier: 1, limit: '1000001' }], ['no tier', { limit: '10' }]]) {
+      r = await setLimit(dRow.id, body);
+      check(`limit change refused: ${name}`, r.status === 400, r.data);
+    }
+    r = await setLimit(999999, { tier: 1, limit: '' });
+    check('unknown customer -> 404', r.status === 404, r.status);
+    r = await setLimit(1, { tier: 1, limit: '' });
+    check('the admin account is not a customer -> 404', r.status === 404, r.status);
+    r = await call(`/admin/users/${dRow.id}/limit`, { method: 'PUT', token: D.token, body: { tier: 2, limit: '' } });
+    check('a customer cannot change their own limit', r.status === 403, r.status);
+    r = await call(`/admin/users/${dRow.id}/limit`, { method: 'PUT', body: { tier: 2, limit: '' } });
+    check('changing a limit needs a login', r.status === 401, r.status);
+
+    // --- admin switch: are customers asked for the details? ---
+    r = await call('/admin/tiers', { token: admin });
+    check('admin reads tier settings', r.status === 200 && r.data.enabled === true && r.data.tier1Limit === 5000000, r.data);
+    r = await call('/admin/tiers', { token: D.token });
+    check('a customer cannot read tier settings', r.status === 403, r.status);
+    for (const [name, body] of [['enabled not boolean', { enabled: 'yes', tier1Limit: '1000' }], ['limit text', { enabled: true, tier1Limit: 'lots' }], ['limit zero', { enabled: true, tier1Limit: '0' }], ['limit missing', { enabled: true }]]) {
+      r = await call('/admin/tiers', { method: 'PUT', token: admin, body });
+      check(`tier settings refused: ${name}`, r.status === 400, r.data);
+    }
+    r = await call('/admin/tiers', { method: 'PUT', token: admin, body: { enabled: false, tier1Limit: '25000' } });
+    check('admin turns the egg/glass question OFF and sets Tier 1 to $25,000', r.status === 200 && r.data.enabled === false && r.data.tier1Limit === 2500000, r.data);
+    r = await call('/config');
+    check('OFF: sign-up is told not to ask', r.data.tiersEnabled === false && r.data.tier1Limit === 2500000, r.data);
+    const frank = 'frank@test.example';
+    const F = await signup(frank, {});
+    check('OFF: sign-up still works and ignores any details sent', F.start.status === 201, F.start.data);
+    r = await call('/me', { token: F.token });
+    check('OFF: new customer is Tier 1, limit $25,000, no upgrade offer', r.data.account.tier === 1 && r.data.account.limit === 2500000 && r.data.canUpgrade === false, r.data);
+    const fRow = await rowOf(frank);
+    check('OFF: the details that were sent were not stored', !fRow.egg_number && !fRow.glass_number, fRow);
+    r = await call('/me/upgrade', { method: 'POST', token: F.token, body: ALL4 });
+    check('OFF: upgrading is closed', r.status === 403, r.data);
+    r = await deposit(F.token, '25000');
+    check('OFF: limits still apply (can reach $25,000)', r.status === 200, r.data);
+    r = await deposit(F.token, '1');
+    check('OFF: over the limit is refused, with no upgrade hint', r.status === 400 && /\$25,000\.00/.test(r.data.error) && !/Upgrade/.test(r.data.error), r.data);
+
+    // --- upgrading from inside the app ---
+    r = await call('/admin/tiers', { method: 'PUT', token: admin, body: { enabled: true, tier1Limit: '50000' } });
+    check('admin turns it back ON at $50,000', r.status === 200 && r.data.enabled === true && r.data.tier1Limit === 5000000, r.data);
+    r = await call('/me', { token: F.token });
+    check('ON again: the Tier 1 customer is offered the upgrade', r.data.canUpgrade === true && r.data.account.limit === 5000000, r.data);
+    r = await call('/me/upgrade', { method: 'POST', token: undefined, body: ALL4 });
+    check('upgrade needs a login', r.status === 401, r.status);
+    r = await call('/me/upgrade', { method: 'POST', token: admin, body: ALL4 });
+    check('the admin account cannot upgrade', r.status === 403, r.status);
+    for (const [name, body] of [['nothing sent', {}], ['only the egg', { eggPhoto: ALL4.eggPhoto, eggNumber: 'E-1' }], ['photo is not a JPEG', { ...ALL4, eggPhoto: 'data:text/html;base64,AAAA' }], ['number too long', { ...ALL4, glassNumber: 'x'.repeat(41) }]]) {
+      r = await call('/me/upgrade', { method: 'POST', token: F.token, body });
+      check(`upgrade refused: ${name}`, r.status === 400, r.data);
+    }
+    r = await call('/me/upgrade', { method: 'POST', token: F.token, body: ALL4 });
+    check('sending all four = Tier 2, no limit', r.status === 200 && r.data.account.tier === 2 && r.data.account.limit === null && r.data.canUpgrade === false, r.data);
+    r = await deposit(F.token, '90000');
+    check('after upgrading they can hold more', r.status === 200, r.data);
+    r = await call('/me/upgrade', { method: 'POST', token: F.token, body: ALL4 });
+    check('upgrading twice is refused', r.status === 400, r.data);
+    const fRow2 = await rowOf(frank);
+    check('admin can now see the details they sent', fRow2.egg_number === 'E-9' && fRow2.tier === 2, fRow2);
+    r = await call('/me/egg-photo', { token: F.token });
+    check('their egg photo was saved', r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
+    // a custom limit set by the admin survives an upgrade
+    r = await setLimit(dRow.id, { tier: 1, limit: '70000' });
+    r = await call('/me/upgrade', { method: 'POST', token: D.token, body: ALL4 });
+    check('upgrade keeps the admin\'s custom limit ($70,000)', r.status === 200 && r.data.account.tier === 2 && r.data.account.limit === 7000000, r.data);
+    r = await setLimit(dRow.id, { tier: 2, limit: '' });
+
+    console.log('Forgot password');
+    const resetMail = frank;
+    const sentTo = (mail) => [...out.matchAll(new RegExp(`To: ${mail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\| Code: (\\d{6}) \\(password reset\\)`, 'g'))].map((m) => m[1]);
+    r = await call('/password/forgot', { method: 'POST', body: { email: 'not an email' } });
+    check('forgot: a badly typed email is refused', r.status === 400, r.data);
+    const sameShape = (a) => Object.keys(a).sort().join();
+    const unknown = await call('/password/forgot', { method: 'POST', body: { email: 'nobody-here@test.example' } });
+    const known = await call('/password/forgot', { method: 'POST', body: { email: resetMail } });
+    await sleep(300);
+    check('forgot: unknown email gets the same answer as a real one', unknown.status === 200 && known.status === 200 && unknown.data.sent === true && sameShape(unknown.data) === sameShape(known.data), { unknown: unknown.data, known: known.data });
+    check('forgot: the answer never contains the code', !('otp_code' in known.data) && !JSON.stringify(known.data).match(/\d{6}/), known.data);
+    check('forgot: no email goes out for an unknown address', !out.includes('To: nobody-here@test.example'));
+    check('forgot: the real customer gets exactly one code', sentTo(resetMail).length === 1, sentTo(resetMail));
+    r = await call('/password/forgot', { method: 'POST', body: { email: ADMIN.email } });
+    await sleep(200);
+    check('forgot: the admin cannot be reset this way (same answer, no email)', r.status === 200 && r.data.sent === true && !out.includes(`To: ${ADMIN.email} | Code: `) , r.data);
+    r = await call('/password/forgot', { method: 'POST', body: { email: resetMail } });
+    await sleep(200);
+    check('forgot: asking again too fast sends nothing new', r.status === 200 && sentTo(resetMail).length === 1, sentTo(resetMail));
+    const code1 = sentTo(resetMail)[0];
+
+    const wrongCode = code1 === '000000' ? '111111' : '000000';
+    r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: wrongCode, newPassword: 'Brand-New-pass-1' } });
+    const wrongMsg = r.data.error;
+    check('reset: a wrong code is refused', r.status === 400 && /not right or has expired/.test(wrongMsg), r.data);
+    r = await call('/password/reset', { method: 'POST', body: { email: 'nobody-here@test.example', code: wrongCode, newPassword: 'Brand-New-pass-1' } });
+    check('reset: unknown email gets the very same message (nothing to learn)', r.status === 400 && r.data.error === wrongMsg, r.data);
+    r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: 'abc', newPassword: 'Brand-New-pass-1' } });
+    check('reset: code must be 6 digits', r.status === 400, r.data);
+    r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: code1, newPassword: 'short' } });
+    check('reset: a weak new password is refused', r.status === 400, r.data);
+    r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: code1, newPassword: 'x'.repeat(73) } });
+    check('reset: a 73-character password is refused', r.status === 400, r.data);
+    r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: code1, newPassword: ['array'] } });
+    check('reset: a password that is not text is refused', r.status === 400, r.data);
+    r = await call('/login', { method: 'POST', body: { email: resetMail, password: 'password123' } });
+    check('reset: refused attempts changed nothing (old password still works)', r.status === 200, r.status);
+    const oldToken = r.data.token;
+    r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: code1, newPassword: 'Brand-New-pass-1' } });
+    check('reset: right code + new password works', r.status === 200 && r.data.ok === true, r.data);
+    r = await call('/login', { method: 'POST', body: { email: resetMail, password: 'password123' } });
+    check('reset: the old password no longer works', r.status === 401, r.status);
+    r = await call('/login', { method: 'POST', body: { email: resetMail, password: 'Brand-New-pass-1' } });
+    check('reset: the new password works', r.status === 200, r.status);
+    r = await call('/me', { token: oldToken });
+    check('reset: devices that were logged in are logged out', r.status === 401, r.status);
+    r = await call('/me', { token: F.token });
+    check('reset: (that includes the sign-up session)', r.status === 401, r.status);
+    r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: code1, newPassword: 'Another-pass-22' } });
+    check('reset: a used code cannot be used again', r.status === 400, r.data);
+    check('reset: the used code is gone from the database', !raw.prepare('SELECT 1 FROM password_resets WHERE email = ?').get(resetMail));
+    r = await call('/me', { token: alice });
+    check('reset: other customers are not affected', r.status === 200, r.status);
+
+    await sleep(2100);
+    r = await call('/password/forgot', { method: 'POST', body: { email: resetMail } });
+    await sleep(200);
+    const codes2 = sentTo(resetMail);
+    check('forgot: after the wait a new code is sent', codes2.length === 2, codes2);
+    const code2 = codes2[1];
+    for (let i = 0; i < 5; i++) await call('/password/reset', { method: 'POST', body: { email: resetMail, code: wrongCode === code2 ? '111111' : wrongCode, newPassword: 'Whatever-123' } });
+    r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: code2, newPassword: 'Whatever-123' } });
+    check('reset: after 5 wrong tries even the right code is refused', r.status === 400, r.data);
+    r = await call('/login', { method: 'POST', body: { email: resetMail, password: 'Brand-New-pass-1' } });
+    check('reset: password unchanged after the lock', r.status === 200, r.status);
+
+    await sleep(2100);
+    r = await call('/password/forgot', { method: 'POST', body: { email: resetMail } });
+    await sleep(200);
+    const code3 = sentTo(resetMail)[2];
+    raw.prepare('UPDATE password_resets SET expires_at = ? WHERE email = ?').run(Date.now() - 1000, resetMail);
+    r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: code3, newPassword: 'Whatever-123' } });
+    check('reset: an expired code is refused', r.status === 400 && /not right or has expired/.test(r.data.error), r.data);
+
+    let limited = false, asks = 0;
+    for (let i = 0; i < 30 && !limited; i++) {
+      r = await call('/password/forgot', { method: 'POST', body: { email: `spam${i}@test.example` } });
+      if (r.status === 429) limited = true; else asks++;
+    }
+    check('forgot: too many requests from one place are slowed down (429)', limited && asks <= 20, { limited, asks });
+
+    console.log('Top-up requests (pending, approve, decline)');
+    const aliceEmail = 'alice@test.example';
+    const balOf = async (token) => (await call('/balance', { token })).data.balance;
+    const aliceBefore = await balOf(alice);
+    r = await call('/deposit', { method: 'POST', body: { amount: '100' } });
+    check('asking to top up needs a login', r.status === 401, r.status);
+    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '100' } });
+    check('customer asks to top up $100: it is PENDING', r.status === 201 && r.data.pending === true && r.data.request.status === 'pending' && r.data.request.amount_cents === 10000, r.data);
+    const req1 = r.data.request.id;
+    check('no money moved yet', (await balOf(alice)) === aliceBefore);
+    r = await call('/topup/requests', { token: alice });
+    check('the customer sees their pending request', r.status === 200 && r.data.requests[0].id === req1 && r.data.requests[0].status === 'pending', r.data);
+    r = await call('/admin/topup-requests?status=pending', { token: admin });
+    const myReq = r.data.requests && r.data.requests.find((x) => x.id === req1);
+    check('admin sees it: customer, account, amount', r.status === 200 && myReq && myReq.user_name === 'Alice Tester' && myReq.account_number === accountNumber && myReq.amount_cents === 10000 && r.data.pending >= 1, r.data);
+    r = await call('/admin/topup-requests', { token: alice });
+    check('a customer cannot open the admin list', r.status === 403, r.status);
+    r = await call(`/admin/topup-requests/${req1}/approve`, { method: 'POST', token: alice, body: {} });
+    check('a customer cannot approve their own top-up', r.status === 403, r.status);
+    check('...and it is still pending', (await call('/admin/topup-requests?status=pending', { token: admin })).data.requests.some((x) => x.id === req1));
+
+    for (const [name, body] of [['bad amount', { amount: 'abc' }], ['zero', { amount: '0' }], ['note too long', { note: 'n'.repeat(301) }], ['note with control character', { note: 'bad\u0007' }], ['note not text', { note: 5 }]]) {
+      r = await call(`/admin/topup-requests/${req1}/approve`, { method: 'POST', token: admin, body });
+      check(`approve refused: ${name}`, r.status === 400, r.data);
+    }
+    r = await call('/admin/topup-requests/999999/approve', { method: 'POST', token: admin, body: {} });
+    check('unknown request -> 404', r.status === 404, r.status);
+    check('refused approvals moved no money', (await balOf(alice)) === aliceBefore);
+
+    r = await call(`/admin/topup-requests/${req1}/approve`, { method: 'POST', token: admin, body: { amount: '80', note: 'Received by bank transfer' } });
+    check('admin changes $100 to $80, adds a detail and approves', r.status === 200 && r.data.request.status === 'approved' && r.data.request.final_cents === 8000 && r.data.new_balance === aliceBefore + 8000, r.data);
+    check('the customer\'s balance went up by $80, not $100', (await balOf(alice)) === aliceBefore + 8000);
+    r = await call('/transactions', { token: alice });
+    check('history shows the approved top-up with the admin\'s detail', r.data.transactions.some((t) => t.type === 'deposit' && t.amount === 8000 && /Received by bank transfer/.test(t.note)), r.data.transactions.slice(0, 3));
+    r = await call('/admin/logs', { token: admin });
+    check('the approval is in the admin audit log', r.data.logs.some((l) => /Approved top-up/.test(l.reason) && l.new_balance === aliceBefore + 8000), r.data.logs.slice(0, 2));
+    r = await call('/topup/requests', { token: alice });
+    check('the customer sees: approved, with the detail', r.data.requests[0].status === 'approved' && r.data.requests[0].final_cents === 8000 && /bank transfer/.test(r.data.requests[0].note), r.data.requests[0]);
+    r = await call(`/admin/topup-requests/${req1}/approve`, { method: 'POST', token: admin, body: {} });
+    check('approving twice is refused (no double credit)', r.status === 409, r.data);
+    r = await call(`/admin/topup-requests/${req1}/decline`, { method: 'POST', token: admin, body: {} });
+    check('declining an approved request is refused', r.status === 409, r.data);
+    check('still only $80 added', (await balOf(alice)) === aliceBefore + 8000);
+
+    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '20' } });
+    const req2 = r.data.request.id;
+    r = await call(`/admin/topup-requests/${req2}/decline`, { method: 'POST', token: admin, body: { note: 'Payment not received' } });
+    check('admin declines with a detail', r.status === 200 && r.data.request.status === 'declined' && r.data.request.note === 'Payment not received', r.data);
+    check('declining moves no money', (await balOf(alice)) === aliceBefore + 8000);
+    r = await call('/topup/requests', { token: alice });
+    check('the customer sees: declined, with the reason', r.data.requests[0].status === 'declined' && r.data.requests[0].note === 'Payment not received', r.data.requests[0]);
+    r = await call(`/admin/topup-requests/${req2}/approve`, { method: 'POST', token: admin, body: {} });
+    check('a declined request cannot be approved later', r.status === 409, r.data);
+
+    // at most 5 waiting at once
+    const waiting = [];
+    for (let i = 0; i < 5; i++) { r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '1' } }); waiting.push(r.data.request.id); }
+    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '1' } });
+    check('a customer can have at most 5 waiting', r.status === 400 && /5 top-ups waiting/.test(r.data.error), r.data);
+    for (const id of waiting) await call(`/admin/topup-requests/${id}/decline`, { method: 'POST', token: admin, body: {} });
+    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '1' } });
+    check('...and can ask again once they are decided', r.status === 201, r.data);
+    await call(`/admin/topup-requests/${r.data.request.id}/decline`, { method: 'POST', token: admin, body: {} });
+
+    // the limit is checked again at approval
+    const aRow = await rowOf(aliceEmail);
+    const aHeld = aRow.held;
+    r = await setLimit(aRow.id, { tier: 1, limit: String((aHeld + 5000) / 100) });
+    check('(setup) limit set $50 above what Alice holds', r.status === 200, r.data);
+    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '100' } });
+    check('asking for more than the limit allows is refused at once', r.status === 400 && /limit/.test(r.data.error), r.data);
+    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '40' } });
+    const req3 = r.data.request.id;
+    r = await call(`/admin/topup-requests/${req3}/approve`, { method: 'POST', token: admin, body: { amount: '100' } });
+    check('admin cannot approve past the limit either', r.status === 400 && /Raise their limit first/.test(r.data.error), r.data);
+    r = await call(`/admin/topup-requests/${req3}/approve`, { method: 'POST', token: admin, body: {} });
+    check('approving the allowed $40 works', r.status === 200, r.data);
+    r = await setLimit(aRow.id, { tier: aRow.tier, limit: '' });
+    check('(cleanup) Alice\'s limit back to normal', r.status === 200, r.data);
+
+    console.log('Locks: one customer at a time');
+    const locks = (id, body, token = admin) => call(`/admin/users/${id}/locks`, { method: 'PUT', token, body });
+    r = await locks(aRow.id, { topup: true, withdraw: false });
+    check('admin locks TOP-UP for Alice only', r.status === 200 && r.data.topup_locked === true && r.data.withdraw_locked === false, r.data);
+    r = await call('/me', { token: alice });
+    check('Alice\'s account shows top-up locked, withdraw open', r.data.account.topup_locked === true && r.data.account.withdraw_locked === false, r.data.account);
+    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '10' } });
+    check('locked top-up: Alice cannot ask to top up', r.status === 403 && /closed on your account/.test(r.data.error), r.data);
+    r = await call('/topup/answers', { method: 'POST', token: alice, body: { answers: ['a', 'b', 'c'] } });
+    check('locked top-up: she cannot send the question answers either', r.status === 403, r.data);
+    r = await deposit(D.token, '1');
+    check('another customer can still top up (nobody else is affected)', r.status === 200, r.data);
+    r = await call('/me', { token: D.token });
+    check('...and their account shows no locks', r.data.account.topup_locked === false && r.data.account.withdraw_locked === false, r.data.account);
+    r = await call('/admin/send', { method: 'POST', token: admin, body: { accountNumber: accountNumber, amount: '1', reason: 'admin still can' } });
+    check('the admin can still send money to a locked customer', r.status === 200, r.data);
+
+    r = await locks(aRow.id, { topup: false, withdraw: true });
+    check('admin switches: top-up open, WITHDRAW locked', r.status === 200 && r.data.topup_locked === false && r.data.withdraw_locked === true, r.data);
+    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '1' } });
+    check('top-up works again', r.status === 201, r.data);
+    await call(`/admin/topup-requests/${r.data.request.id}/decline`, { method: 'POST', token: admin, body: {} });
+    r = await call('/withdraw', { method: 'POST', token: alice, body: {} });
+    check('locked withdraw: she gets the "closed" message', r.status === 403 && /closed on your account/.test(r.data.error), r.data);
+    r = await call('/withdrawal', { token: alice });
+    check('locked withdraw: she gets none of the admin\'s boxes', r.data.locked === true && r.data.enabled === false && r.data.boxes.length === 0, r.data);
+    r = await call('/withdrawal/files', { method: 'POST', token: alice, body: { name: 'a.jpg', data: '/9j/4AAQ' } });
+    check('locked withdraw: she cannot attach files', r.status === 403, r.data);
+    r = await call('/withdrawal', { token: D.token });
+    check('another customer still gets the normal withdraw screen', !r.data.locked, r.data);
+
+    r = await locks(aRow.id, { topup: true, withdraw: true });
+    check('admin locks BOTH', r.status === 200 && r.data.topup_locked && r.data.withdraw_locked, r.data);
+    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '1' } });
+    check('both locked: no top-up', r.status === 403, r.data);
+    const row2 = await rowOf(aliceEmail); const rowD = await rowOf(dave);
+    check('admin list shows who is locked (only Alice)', row2.topup_locked === true && row2.withdraw_locked === true && rowD.topup_locked === false && rowD.withdraw_locked === false, { row2, rowD });
+    for (const [name, body] of [['text instead of true/false', { topup: 'yes', withdraw: false }], ['missing field', { topup: true }], ['numbers', { topup: 1, withdraw: 0 }]]) {
+      r = await locks(aRow.id, body);
+      check(`lock change refused: ${name}`, r.status === 400, r.data);
+    }
+    r = await locks(aRow.id, { topup: false, withdraw: false }, alice);
+    check('a customer cannot unlock themselves', r.status === 403, r.status);
+    r = await locks(999999, { topup: true, withdraw: true });
+    check('unknown customer -> 404', r.status === 404, r.status);
+    r = await locks(1, { topup: true, withdraw: true });
+    check('the admin account cannot be locked -> 404', r.status === 404, r.status);
+    r = await locks(aRow.id, { topup: false, withdraw: false });
+    check('admin unlocks both', r.status === 200 && !r.data.topup_locked && !r.data.withdraw_locked, r.data);
+    r = await call('/deposit', { method: 'POST', token: alice, body: { amount: '1' } });
+    check('unlocked: top-up works again', r.status === 201, r.data);
+    await call(`/admin/topup-requests/${r.data.request.id}/decline`, { method: 'POST', token: admin, body: {} });
 
     console.log('Admin changes their own login');
     const CUR = ADMIN.password;
@@ -570,6 +970,8 @@ async function main() {
     check('transactions cannot be deleted', blocked('DELETE FROM transactions'));
     check('balance cannot go negative at database level', blocked('UPDATE accounts SET balance = -1'));
     check('top up answers cannot be edited', blocked('UPDATE topup_answers SET a1 = \'x\''));
+    check('a decided top-up request cannot be changed', blocked("UPDATE topup_requests SET final_cents = 1 WHERE status = 'approved'"));
+    check('top-up requests cannot be deleted', blocked('DELETE FROM topup_requests'));
     check('top up answers cannot be deleted', blocked('DELETE FROM topup_answers'));
     raw.close();
   } finally {

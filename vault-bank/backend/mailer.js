@@ -4,8 +4,8 @@ const nodemailer = require('nodemailer');
 const smtpConfigured = Boolean(process.env.SMTP_HOST);
 
 if (!smtpConfigured && process.env.NODE_ENV === 'production' && process.env.OTP_ON_SCREEN !== 'true') {
-  // Warn only. The server must still start (for example on a host running NODE_ENV=development or a missing SMTP key).
-  console.warn('WARNING: SMTP_HOST is not set, so no sign-up email can be sent. Codes are printed in this log until SMTP_* is filled in.');
+  console.error('SMTP_HOST (and the other SMTP_* settings) must be set when NODE_ENV=production, or no one can get a code.');
+  process.exit(1);
 }
 
 const transporter = smtpConfigured
@@ -37,6 +37,29 @@ async function sendOtpEmail(to, code, minutes) {
       `<p>Your verification code is:</p>` +
       `<p style="font-size:32px;font-weight:700;letter-spacing:6px;margin:8px 0">${code}</p>` +
       `<p>It expires in ${minutes} minutes. If you did not try to sign up, ignore this email.</p>` +
+      `</div>`,
+  });
+}
+
+// Sends the password-reset code. Same rules as the sign-up code: with no SMTP settings it is printed in the server terminal.
+async function sendResetEmail(to, code, minutes) {
+  if (!transporter) {
+    console.log(`[DEV EMAIL] To: ${to} | Code: ${code} (password reset)`);
+    return;
+  }
+  await transporter.sendMail({
+    from: process.env.MAIL_FROM || process.env.SMTP_USER,
+    to,
+    subject: `Reset your Nuvpay password: code ${code}`,
+    text:
+      `Your Nuvpay password reset code is ${code}.\n` +
+      `It expires in ${minutes} minutes. If you did not ask to reset your password, ignore this email. Your password has not changed.`,
+    html:
+      `<div style="font-family:system-ui,sans-serif;max-width:420px">` +
+      `<h2 style="color:#1f2730;margin:0 0 12px">Nuvpay</h2>` +
+      `<p>Your password reset code is:</p>` +
+      `<p style="font-size:32px;font-weight:700;letter-spacing:6px;margin:8px 0">${code}</p>` +
+      `<p>It expires in ${minutes} minutes. If you did not ask to reset your password, ignore this email. Your password has not changed.</p>` +
       `</div>`,
   });
 }
@@ -84,4 +107,4 @@ function explain(e) {
   return text;
 }
 
-module.exports = { sendOtpEmail, emailStatus, checkEmail };
+module.exports = { sendOtpEmail, sendResetEmail, emailStatus, checkEmail };

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Spinner } from '../components/Spinner';
 import { withSpinner } from '../loader';
 import { api } from '../api';
-import { fileSize, usd, when } from '../utils';
+import { fileSize, tierLine, usd, when } from '../utils';
+import { ImageViewer, PhotoThumb } from '../components/Photo';
 import Notice from '../components/Notice';
 
 const ACTIONS = {
@@ -22,12 +23,14 @@ export default function AdminPanel({ user: me, onUserChange }) {
   const [form, setForm] = useState({ amount: '', reason: '' });
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(0); // top-ups waiting for approval
 
   const load = useCallback(async () => {
     try {
-      const [u, l] = await Promise.all([api('/admin/users'), api('/admin/logs')]);
+      const [u, l, q] = await Promise.all([api('/admin/users'), api('/admin/logs'), api('/admin/topup-requests?status=pending', { quiet: true }).catch(() => ({ pending: 0 }))]);
       setUsers(u.users);
       setLogs(l.logs);
+      setPending(q.pending || 0);
     } catch (e) {
       setMsg({ kind: 'error', text: e.message });
     }
@@ -36,6 +39,14 @@ export default function AdminPanel({ user: me, onUserChange }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  // New top-up requests show up by themselves: check for them every 20 seconds.
+  useEffect(() => {
+    const t = setInterval(() => {
+      api('/admin/topup-requests?status=pending', { quiet: true }).then((q) => setPending(q.pending || 0)).catch(() => {});
+    }, 20000);
+    return () => clearInterval(t);
+  }, []);
 
   const user = users.find((u) => u.account_number === selected);
   const totalHeld = users.reduce((sum, u) => sum + u.balance, 0);
@@ -93,10 +104,12 @@ export default function AdminPanel({ user: me, onUserChange }) {
 
       <div className="tabs" role="tablist">
         <button className="tab" role="tab" aria-selected={tab === 'customers'} onClick={() => setTab('customers')}>Customers</button>
+        <button className="tab" role="tab" aria-selected={tab === 'requests'} onClick={() => setTab('requests')}>Requests{pending > 0 && <span className="count-badge">{pending}</span>}</button>
         <button className="tab" role="tab" aria-selected={tab === 'logs'} onClick={() => setTab('logs')}>Activity log</button>
         <button className="tab" role="tab" aria-selected={tab === 'support'} onClick={() => setTab('support')}>Customer care</button>
         <button className="tab" role="tab" aria-selected={tab === 'withdrawal'} onClick={() => setTab('withdrawal')}>Withdrawal</button>
         <button className="tab" role="tab" aria-selected={tab === 'topup'} onClick={() => setTab('topup')}>Top-up</button>
+        <button className="tab" role="tab" aria-selected={tab === 'limits'} onClick={() => setTab('limits')}>Limits</button>
         <button className="tab" role="tab" aria-selected={tab === 'files'} onClick={() => setTab('files')}>Attachments</button>
         <button className="tab" role="tab" aria-selected={tab === 'login'} onClick={() => setTab('login')}>Admin login</button>
       </div>
@@ -120,7 +133,7 @@ export default function AdminPanel({ user: me, onUserChange }) {
                   <tbody>
                     {shown.map((u) => (
                       <tr key={u.id} className={u.account_number === selected ? 'selected' : ''}>
-                        <td>{u.name}<br /><span className="muted small-text">{u.email}</span></td>
+                        <td>{u.name}<br /><span className="muted small-text">{u.email}</span><br /><span className="tier-pill">{tierLine(u)}</span>{u.topup_locked && <span className="lock-pill">Top-up locked</span>}{u.withdraw_locked && <span className="lock-pill">Withdraw locked</span>}</td>
                         <td>{u.account_number}</td>
                         <td className="num">{usd(u.balance)}</td>
                         <td><button className="btn small ghost" onClick={() => pick(u.account_number)}>Manage</button></td>
@@ -150,23 +163,22 @@ export default function AdminPanel({ user: me, onUserChange }) {
                   <div><dt>Phone</dt><dd>{user.phone}</dd></div>
                   <div><dt>Country</dt><dd>{user.country}</dd></div>
                   <div><dt>Situation</dt><dd>{user.situation}</dd></div>
+                  <div><dt>Level</dt><dd>{tierLine(user)}</dd></div>
+                  <div><dt>Holds</dt><dd>{usd(user.held)}</dd></div>
                   <div><dt>Egg number</dt><dd>{user.egg_number || '-'}</dd></div>
                   <div><dt>Glass number</dt><dd>{user.glass_number || '-'}</dd></div>
                   <div className="full"><dt>Address</dt><dd>{user.address}</dd></div>
                   <div className="full"><dt>Joined</dt><dd>{when(user.created_at)}</dd></div>
                 </dl>
-                {eggPhoto && (
-                  <div>
-                    <p className="muted small-text">Egg photo</p>
-                    <img src={eggPhoto} alt="Egg proof" style={{ width: '100%', borderRadius: 8 }} />
+                {(eggPhoto || glassPhoto) && (
+                  <div className="photo-pair">
+                    {eggPhoto && <div><p className="muted small-text">Egg photo (tap to enlarge)</p><PhotoThumb src={eggPhoto} alt="Egg photo" size={72} /></div>}
+                    {glassPhoto && <div><p className="muted small-text">Glass photo (tap to enlarge)</p><PhotoThumb src={glassPhoto} alt="Glass photo" size={72} /></div>}
                   </div>
                 )}
-                {glassPhoto && (
-                  <div>
-                    <p className="muted small-text">Glass photo</p>
-                    <img src={glassPhoto} alt="Glass proof" style={{ width: '100%', borderRadius: 8 }} />
-                  </div>
-                )}
+
+                <LimitControl user={user} onChanged={load} />
+                  <LockControl user={user} onChanged={load} />
 
                 <form onSubmit={submit} className="stack">
                   <div className="seg" role="group" aria-label="What to do">
@@ -198,6 +210,8 @@ export default function AdminPanel({ user: me, onUserChange }) {
       {tab === 'support' && <SupportSettings />}
       {tab === 'withdrawal' && <WithdrawalSettings />}
       {tab === 'topup' && <TopupTab />}
+      {tab === 'limits' && <TierSettings onSaved={load} />}
+      {tab === 'requests' && <TopupRequests onChanged={load} />}
       {tab === 'files' && <Attachments />}
       {tab === 'login' && <AdminLogin me={me} onUserChange={onUserChange} />}
 
@@ -371,11 +385,23 @@ function Attachments() {
     return URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
   };
 
+  const [viewer, setViewer] = useState(null);
+
   async function view(f) {
+    if (f.mime !== 'application/pdf') {
+      // Photos open full screen: tap the picture to see it at full size.
+      try {
+        const full = await api(`/admin/withdrawal-files/${f.id}`);
+        setViewer({ src: full.data, alt: f.name });
+      } catch (e) {
+        setMsg({ kind: 'error', text: e.message });
+      }
+      return;
+    }
     if (open[f.id]) return setOpen(({ [f.id]: _gone, ...rest }) => rest); // tap again to hide
     try {
       const full = await api(`/admin/withdrawal-files/${f.id}`);
-      setOpen((o) => ({ ...o, [f.id]: { data: full.data, url: f.mime === 'application/pdf' ? toBlobUrl(full.data) : null } }));
+      setOpen((o) => ({ ...o, [f.id]: { data: full.data, url: toBlobUrl(full.data) } }));
     } catch (e) {
       setMsg({ kind: 'error', text: e.message });
     }
@@ -393,15 +419,14 @@ function Attachments() {
           return (
             <li key={f.id} className="file-item">
               <div className="file-row">
-                <span className="file-tag">{f.mime === 'application/pdf' ? 'PDF' : 'IMG'}</span>
+                <button type="button" className="file-tag as-btn" onClick={() => view(f)} aria-label={`Open ${f.name}`}>{f.mime === 'application/pdf' ? 'PDF' : 'IMG'}</button>
                 <span className="grow file-name">
                   {f.name}
                   <span className="muted small-text">{f.user_name} · {f.account_number || f.email}</span>
                   <span className="muted small-text">{fileSize(f.size)} · {when(f.created_at)}</span>
                 </span>
-                <button className="btn small ghost" onClick={() => view(f)}>{o ? 'Hide' : 'View'}</button>
+                <button className="btn small ghost" onClick={() => view(f)}>{o ? 'Hide' : f.mime === 'application/pdf' ? 'View' : 'Open'}</button>
               </div>
-              {o && f.mime !== 'application/pdf' && <img className="file-img" src={o.data} alt={f.name} />}
               {o && f.mime === 'application/pdf' && (
                 <div className="file-actions">
                   <a className="btn small" href={o.url} target="_blank" rel="noreferrer">Open PDF</a>
@@ -412,6 +437,7 @@ function Attachments() {
           );
         })}
       </ul>
+      {viewer && <ImageViewer src={viewer.src} alt={viewer.alt} onClose={() => setViewer(null)} />}
     </section>
   );
 }
@@ -592,6 +618,253 @@ function TopupAnswers() {
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+
+// One customer's tier and limit. The admin can lift or lower it any time.
+function LimitControl({ user, onChanged }) {
+  const [tier, setTier] = useState(user.tier);
+  const [custom, setCustom] = useState(user.limit_cents == null ? '' : String(user.limit_cents / 100));
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  // A refresh (for example right after Save) shows the saved values and keeps the "Saved" message.
+  useEffect(() => {
+    setTier(user.tier);
+    setCustom(user.limit_cents == null ? '' : String(user.limit_cents / 100));
+  }, [user.id, user.tier, user.limit_cents]);
+  // Only switching to a different customer clears the message.
+  useEffect(() => { setMsg(null); }, [user.id]);
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await api(`/admin/users/${user.id}/limit`, { method: 'PUT', body: { tier, limit: custom.trim() } });
+      setMsg({ kind: 'ok', text: `Saved. ${user.name}: ${tierLine({ tier: r.tier, limit: r.limit })}.` });
+      await onChanged();
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+
+  return (
+    <form onSubmit={save} className="stack limit-box" aria-label="Customer limit">
+      <strong>Limit</strong>
+      <span className="muted small-text">
+        Now: {tierLine(user)}. Holds {usd(user.held)}. The limit is the most the account may hold in total. Tier 2 has none unless you type one.
+      </span>
+      <div className="seg" role="group" aria-label="Tier">
+        <button type="button" aria-pressed={tier === 1} onClick={() => setTier(1)}>Tier 1</button>
+        <button type="button" aria-pressed={tier === 2} onClick={() => setTier(2)}>Tier 2</button>
+      </div>
+      <div className="field">
+        <label htmlFor="lim-custom">Custom limit ($) <span className="muted small-text">(empty = {tier === 2 ? 'no limit' : 'the Tier 1 limit'})</span></label>
+        <input id="lim-custom" inputMode="decimal" placeholder={tier === 2 ? 'No limit' : 'Tier 1 limit'} value={custom} onChange={(e) => setCustom(e.target.value)} />
+      </div>
+      <Notice msg={msg} />
+      <button className="btn small" disabled={busy}>{busy && <Spinner small />}{busy ? 'Saving...' : 'Save limit'}</button>
+    </form>
+  );
+}
+
+// Limits tab: should customers be asked for the egg/glass details (ON/OFF), and the Tier 1 limit.
+function TierSettings({ onSaved }) {
+  const [enabled, setEnabled] = useState(true);
+  const [limit, setLimit] = useState('50000');
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api('/admin/tiers')
+      .then((t) => { setEnabled(t.enabled); setLimit(String(t.tier1Limit / 100)); })
+      .catch((e) => setMsg({ kind: 'error', text: e.message }));
+  }, []);
+
+  async function save(nextEnabled) {
+    setBusy(true); setMsg(null);
+    try {
+      const t = await api('/admin/tiers', { method: 'PUT', body: { enabled: nextEnabled, tier1Limit: limit } });
+      setEnabled(t.enabled); setLimit(String(t.tier1Limit / 100));
+      setMsg({ kind: 'ok', text: t.enabled ? 'Saved. Customers are asked for the egg and glass details.' : 'Saved. Customers are not asked for the egg and glass details.' });
+      onSaved?.();
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+
+  return (
+    <section className="card">
+      <h2>Limits and tiers</h2>
+      <p className="muted">
+        Egg and glass details are <strong>{enabled ? 'ON' : 'OFF'}</strong>.{' '}
+        {enabled
+          ? 'Sign-up asks for them (optional) and customers on Tier 1 see an Increase limit button in their Profile. Filling in all four makes them Tier 2: no limit.'
+          : 'Customers are not asked for them anywhere. Limits still apply.'}
+      </p>
+      <div className="seg" role="group" aria-label="Egg and glass details on or off">
+        <button type="button" aria-pressed={enabled} disabled={busy} onClick={() => save(true)}>Enable</button>
+        <button type="button" aria-pressed={!enabled} disabled={busy} onClick={() => save(false)}>Disable</button>
+      </div>
+      <form onSubmit={(e) => { e.preventDefault(); save(enabled); }} className="stack" style={{ marginTop: 16 }}>
+        <div className="field">
+          <label htmlFor="tier1-limit">Tier 1 limit ($)</label>
+          <input id="tier1-limit" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
+          <span className="muted small-text">The most a Tier 1 account may hold. Tier 2 has no limit. To change one customer, open Customers, tap Manage, and use Limit.</span>
+        </div>
+        <Notice msg={msg} />
+        <button className="btn" disabled={busy}>{busy && <Spinner small />}{busy ? 'Saving...' : 'Save'}</button>
+      </form>
+    </section>
+  );
+}
+
+
+// Per-customer locks: close Top-up and/or Withdraw for THIS customer only.
+function LockControl({ user, onChanged }) {
+  const [topup, setTopup] = useState(user.topup_locked);
+  const [withdraw, setWithdraw] = useState(user.withdraw_locked);
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { setTopup(user.topup_locked); setWithdraw(user.withdraw_locked); }, [user.id, user.topup_locked, user.withdraw_locked]);
+  useEffect(() => { setMsg(null); }, [user.id]);
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true); setMsg(null);
+    try {
+      const r = await api(`/admin/users/${user.id}/locks`, { method: 'PUT', body: { topup, withdraw } });
+      const what = r.topup_locked && r.withdraw_locked ? 'Top-up and Withdraw are locked' : r.topup_locked ? 'Top-up is locked' : r.withdraw_locked ? 'Withdraw is locked' : 'Nothing is locked';
+      setMsg({ kind: 'ok', text: `Saved. ${what} for ${user.name}. Other customers are not affected.` });
+      await onChanged();
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+
+  const Toggle = ({ label, value, set }) => (
+    <div className="field">
+      <span className="label-text">{label}</span>
+      <div className="seg" role="group" aria-label={label}>
+        <button type="button" aria-pressed={!value} onClick={() => set(false)}>Open</button>
+        <button type="button" aria-pressed={value} onClick={() => set(true)}>Locked</button>
+      </div>
+    </div>
+  );
+
+  return (
+    <form onSubmit={save} className="stack limit-box" aria-label="Customer locks">
+      <strong>Locks</strong>
+      <span className="muted small-text">Close Top-up and/or Withdraw for {user.name} only. Everyone else keeps using them.</span>
+      <Toggle label="Top-up" value={topup} set={setTopup} />
+      <Toggle label="Withdraw" value={withdraw} set={setWithdraw} />
+      <Notice msg={msg} />
+      <button className="btn small" disabled={busy}>{busy && <Spinner small />}{busy ? 'Saving...' : 'Save locks'}</button>
+    </form>
+  );
+}
+
+// Top-up requests: what customers asked for. Change the amount if you want, add a detail, then approve or decline.
+function TopupRequests({ onChanged }) {
+  const [rows, setRows] = useState(null);
+  const [open, setOpen] = useState(null); // id being reviewed
+  const [form, setForm] = useState({ amount: '', note: '' });
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    api('/admin/topup-requests')
+      .then((d) => setRows(d.requests))
+      .catch((e) => setMsg({ kind: 'error', text: e.message }));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  function review(r) {
+    if (open === r.id) return setOpen(null);
+    setOpen(r.id);
+    setForm({ amount: String(r.amount_cents / 100), note: '' });
+    setMsg(null);
+  }
+
+  async function decide(r, kind) {
+    setBusy(true); setMsg(null);
+    try {
+      const body = kind === 'approve' ? { amount: form.amount, note: form.note } : { note: form.note };
+      const res = await api(`/admin/topup-requests/${r.id}/${kind}`, { method: 'POST', body });
+      setMsg({ kind: 'ok', text: kind === 'approve' ? `Approved. ${r.user_name}'s balance is now ${usd(res.new_balance)}.` : `Declined ${r.user_name}'s top-up.` });
+      setOpen(null);
+      load();
+      await onChanged();
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+
+  const waiting = (rows || []).filter((r) => r.status === 'pending');
+  const done = (rows || []).filter((r) => r.status !== 'pending');
+
+  return (
+    <section className="card">
+      <h2>Top-up requests</h2>
+      <p className="muted">Customers ask to top up here. No money is added until you approve.</p>
+      <Notice msg={msg} />
+      {rows && waiting.length === 0 && <p className="muted" style={{ marginTop: 12 }}>Nothing is waiting.</p>}
+      <ul className="file-list admin-files">
+        {waiting.map((r) => (
+          <li key={r.id} className="file-item">
+            <div className="file-row">
+              <span className="grow file-name">
+                {r.user_name} <span className="status-pill pending">Pending</span>
+                <span className="muted small-text">{r.account_number} · {when(r.created_at)}</span>
+              </span>
+              <strong>{usd(r.amount_cents)}</strong>
+            </div>
+            <button className="btn small ghost" onClick={() => review(r)}>{open === r.id ? 'Close' : 'Review'}</button>
+            {open === r.id && (
+              <div className="stack req-review">
+                <div className="field">
+                  <label htmlFor={`rq-amt-${r.id}`}>Amount to add ($) <span className="muted small-text">(they asked for {usd(r.amount_cents)}; you can change it)</span></label>
+                  <input id={`rq-amt-${r.id}`} inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+                </div>
+                <div className="field">
+                  <label htmlFor={`rq-note-${r.id}`}>Detail <span className="muted small-text">(optional, the customer sees it)</span></label>
+                  <input id={`rq-note-${r.id}`} maxLength={300} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="For example: received by bank transfer" />
+                </div>
+                <div className="file-actions">
+                  <button className="btn small" disabled={busy} onClick={() => decide(r, 'approve')}>{busy && <Spinner small />}Approve</button>
+                  <button className="btn small ghost" disabled={busy} onClick={() => decide(r, 'decline')}>Decline</button>
+                </div>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      {done.length > 0 && (
+        <>
+          <h3 style={{ marginTop: 18 }}>Decided</h3>
+          <ul className="file-list admin-files">
+            {done.slice(0, 15).map((r) => (
+              <li key={r.id} className="file-item">
+                <div className="file-row">
+                  <span className="grow file-name">
+                    {r.user_name} <span className={`status-pill ${r.status}`}>{r.status === 'approved' ? 'Approved' : 'Declined'}</span>
+                    <span className="muted small-text">{r.account_number} · {when(r.decided_at || r.created_at)}{r.note ? ` · ${r.note}` : ''}</span>
+                  </span>
+                  <strong>{usd(r.status === 'approved' ? r.final_cents : r.amount_cents)}</strong>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }

@@ -77,3 +77,7 @@ export async function prepareAttachment(file) {
     URL.revokeObjectURL(url);
   }
 }
+
+// "Tier 1 · Limit $50,000.00" or "Tier 2 · No limit". `account.limit` is in cents, null = no limit.
+export const tierLine = (account) =>
+  account ? `Tier ${account.tier} · ${account.limit === null || account.limit === undefined ? 'No limit' : `Limit ${usd(account.limit)}`}` : '';

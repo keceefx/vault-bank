@@ -3,7 +3,9 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { db, createUser } = require('../db');
 const { SECRET, OTP, INVITE_CODE } = require('../config');
-const { sendOtpEmail } = require('../mailer');
+const { sendOtpEmail, sendResetEmail } = require('../mailer');
+const { getTiers, anyDetails, validateDetails } = require('../tiers');
+const { findCountry, checkPhone } = require('../countries');
 const { tooMany, record } = require('../limiter');
 const { ENABLED: CAPTCHA_ON, createCaptcha, verifyCaptcha } = require('../captcha');
 
@@ -58,29 +60,34 @@ function validateSignup(b) {
   const email = emailOf(b);
   const password = String(b.password || '');
   const age = Number(b.age);
-  const phone = String(b.phone || '').trim();
-  const country = String(b.country || '').trim();
+  const countryRow = findCountry(b.country);
   const address = String(b.address || '').trim();
   const situation = String(b.situation || '').trim();
-  const eggPhoto = String(b.eggPhoto || '');
-  const eggNumber = String(b.eggNumber || '').trim(); // optional: only if the egg has a number
-  const glassPhoto = String(b.glassPhoto || '');
-  const glassNumber = String(b.glassNumber || '').trim(); // optional
 
   if (name.length < 2 || name.length > 80) return { error: 'Enter your full name' };
   if (!EMAIL_RE.test(email) || email.length > 120) return { error: 'Enter a valid email' };
   if (!Number.isInteger(age) || age < 18 || age > 120) return { error: 'You must be 18 or older to open an account' };
-  if (!/^\+?[0-9 ()-]{7,20}$/.test(phone)) return { error: 'Enter a valid phone number' };
-  if (country.length < 2 || country.length > 60) return { error: 'Enter your country' };
+  if (!countryRow) return { error: 'Choose your country from the list' };
+  // The phone has its own country picker (people living abroad keep their home number), so the app sends phoneCountry too.
+  // Older apps do not send phoneCountry: then the code in the number decides (and a number without a code is read as the home country's).
+  const ph = checkPhone(b.phone, b.phoneCountry || (String(b.phone || '').trim().startsWith('+') ? undefined : countryRow.iso));
+  if (ph.error) return { error: ph.error };
+  const phone = ph.phone;
+  const country = countryRow.name;
   if (address.length < 5 || address.length > 200) return { error: 'Enter your address' };
   if (!SITUATIONS.includes(situation)) return { error: 'Choose your current situation' };
-  if (!eggPhoto.startsWith('data:image/jpeg;base64,') || eggPhoto.length > 400000) return { error: 'Add a photo of your egg' };
-  if (eggNumber.length > 40) return { error: 'Egg number is too long' };
-  if (!glassPhoto.startsWith('data:image/jpeg;base64,') || glassPhoto.length > 400000) return { error: 'Add a photo of your glass' };
-  if (glassNumber.length > 40) return { error: 'Glass number is too long' };
   if (password.length < 8 || password.length > 72) return { error: 'Password must be 8 to 72 characters' };
 
-  return { value: { name, email, password, age, phone, country, address, situation, eggPhoto, eggNumber, glassPhoto, glassNumber } };
+  // The egg/glass details are optional. All four filled in = Tier 2 (no limit); left empty = Tier 1 (limited).
+  // If the admin has turned the tier feature off, customers are not asked, so anything sent is ignored.
+  let details = { eggPhoto: '', eggNumber: '', glassPhoto: '', glassNumber: '' };
+  if (getTiers().enabled && anyDetails(b)) {
+    const d = validateDetails(b);
+    if (d.error) return { error: d.error };
+    details = d.value;
+  }
+
+  return { value: { name, email, password, age, phone, country, address, situation, ...details } };
 }
 
 function waitMessage(lastSentAt) {
@@ -214,6 +221,82 @@ router.post('/register/verify', (req, res) => {
   const user = createUser({ ...data, role: 'user' });
   db.prepare('DELETE FROM pending_registrations WHERE email = ?').run(email);
   res.status(201).json({ token: sign(user.id), user });
+});
+
+// ---------- Forgot password ----------
+// Step 1: the customer types their email. We always answer the same way, whether or not an account exists,
+// so nobody can use this page to find out who has an account. The code is only ever emailed, never shown on screen
+// (showing it would let anyone reset anyone's password). Admins do not use this: they change their login in the admin page.
+router.post('/password/forgot', (req, res) => {
+  if (tooMany(`forgot:${req.ip}`, 20, HOUR)) {
+    return res.status(429).json({ error: 'Too many requests. Try again later.' });
+  }
+  if (!captchaPassed(req, res)) return;
+  const email = emailOf(req.body);
+  if (!EMAIL_RE.test(email) || email.length > 120) return res.status(400).json({ error: 'Enter a valid email' });
+  record(`forgot:${req.ip}`, HOUR);
+
+  const user = db.prepare("SELECT id FROM users WHERE email = ? AND role = 'user'").get(email);
+  // Test mode (OTP_ON_SCREEN=true) shows the code on screen. An email with no account gets a made-up code
+  // that will not work, so the screen never reveals which emails have accounts.
+  let shownCode = SHOW_CODE && !user ? newCode() : null;
+  if (user && !tooMany(`forgot-email:${email}`, 5, HOUR)) {
+    const row = db.prepare('SELECT last_sent_at FROM password_resets WHERE email = ?').get(email);
+    if (!row || Date.now() - row.last_sent_at >= OTP.resendMs) {
+      record(`forgot-email:${email}`, HOUR);
+      const code = newCode();
+      if (SHOW_CODE) shownCode = code;
+      const now = Date.now();
+      db.prepare(
+        `INSERT INTO password_resets (email, code_hash, attempts, expires_at, last_sent_at) VALUES (?, ?, 0, ?, ?)
+         ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, attempts = 0,
+           expires_at = excluded.expires_at, last_sent_at = excluded.last_sent_at`
+      ).run(email, hashCode(`reset:${email}`, code), now + OTP.ttlMs, now);
+      // Sent in the background so the answer takes the same time either way.
+      sendResetEmail(email, code, minutes()).catch((e) => console.error('Could not send reset email:', e.message));
+    }
+  }
+  res.json({ sent: true, expires_in: OTP.ttlMs / 1000, resend_in: OTP.resendMs / 1000, ...(shownCode ? { otp_code: shownCode } : {}) });
+});
+
+// Step 2: the emailed code plus a new password. Every failure gets the same message.
+router.post('/password/reset', (req, res) => {
+  if (tooMany(`reset:${req.ip}`, 30, 15 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
+  }
+  record(`reset:${req.ip}`, 15 * 60 * 1000);
+
+  const email = emailOf(req.body);
+  const code = String(req.body.code || '').trim();
+  const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword : '';
+  if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: 'Enter the 6-digit code' });
+  if (newPassword.length < 8 || newPassword.length > 72) return res.status(400).json({ error: 'Password must be 8 to 72 characters' });
+
+  const BAD = 'That code is not right or has expired. Check it, or ask for a new one.';
+  const row = db.prepare('SELECT * FROM password_resets WHERE email = ?').get(email);
+  if (!row || Date.now() > row.expires_at) return res.status(400).json({ error: BAD });
+  if (row.attempts >= OTP.maxAttempts) {
+    db.prepare('DELETE FROM password_resets WHERE email = ?').run(email);
+    return res.status(400).json({ error: BAD });
+  }
+  if (!sameHash(hashCode(`reset:${email}`, code), row.code_hash)) {
+    if (row.attempts + 1 >= OTP.maxAttempts) db.prepare('DELETE FROM password_resets WHERE email = ?').run(email);
+    else db.prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE email = ?').run(email);
+    return res.status(400).json({ error: BAD });
+  }
+
+  const user = db.prepare("SELECT id FROM users WHERE email = ? AND role = 'user'").get(email);
+  if (!user) {
+    db.prepare('DELETE FROM password_resets WHERE email = ?').run(email);
+    return res.status(400).json({ error: BAD });
+  }
+  db.transaction(() => {
+    // The version bump logs out every device that was signed in with the old password.
+    db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
+      .run(bcrypt.hashSync(newPassword, 10), user.id);
+    db.prepare('DELETE FROM password_resets WHERE email = ?').run(email);
+  })();
+  res.json({ ok: true });
 });
 
 router.post('/login', (req, res) => {

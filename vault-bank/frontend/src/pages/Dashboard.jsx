@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import { dayLabel, firstName, fileSize, greeting, initials, prepareAttachment, spaced, timeOnly, usd, when } from '../utils';
+import { dayLabel, firstName, fileSize, greeting, initials, prepareAttachment, spaced, tierLine, timeOnly, usd, when } from '../utils';
+import { PhotoThumb } from '../components/Photo';
+import DetailsFields, { filledCount } from '../components/DetailsFields';
 import { ThemeButton } from '../components/Header';
 import Icon from '../components/Icons';
 import { Spinner } from '../components/Spinner';
@@ -18,7 +20,9 @@ export default function Dashboard({ onLogout }) {
   const setTab = (next) => next !== tab && withSpinner(() => setTabNow(next), 300);
   const [me, setMe] = useState(null);
   const [account, setAccount] = useState(null);
+  const [canUpgrade, setCanUpgrade] = useState(false); // admin has the tier feature ON and this customer is on Tier 1
   const [txs, setTxs] = useState([]);
+  const [requests, setRequests] = useState([]); // the customer's top-up requests (pending / approved / declined)
   const [support, setSupport] = useState({ email: '', phone: '' });
   const [sheet, setSheet] = useState(null); // add | withdraw | support
   const [toast, setToast] = useState('');
@@ -33,10 +37,12 @@ export default function Dashboard({ onLogout }) {
 
   const load = useCallback(async () => {
     try {
-      const [m, b, t] = await Promise.all([api('/me'), api('/balance'), api('/transactions')]);
+      const [m, b, t, rq] = await Promise.all([api('/me'), api('/balance'), api('/transactions'), api('/topup/requests', { quiet: true }).catch(() => ({ requests: [] }))]);
       setMe(m.user);
+      setCanUpgrade(Boolean(m.canUpgrade));
       setAccount(b);
       setTxs(t.transactions);
+      setRequests(rq.requests);
       setError('');
     } catch (e) {
       setError(e.message);
@@ -130,6 +136,11 @@ export default function Dashboard({ onLogout }) {
                 <h2>Recent activity</h2>
                 {txs.length > 0 && <button className="link" onClick={() => setTab('activity')}>See all</button>}
               </div>
+              {requests.some((r) => r.status === 'pending') && (
+                <ul className="tx-list" aria-label="Top-ups waiting for approval" style={{ marginBottom: 10 }}>
+                  {requests.filter((r) => r.status === 'pending').map((r) => <RequestRow key={r.id} r={r} />)}
+                </ul>
+              )}
               {txs.length === 0 ? (
                 <div className="empty">
                   <Icon name="list" size={28} />
@@ -146,10 +157,10 @@ export default function Dashboard({ onLogout }) {
         )}
 
         {tab === 'savings' && <Savings account={account} onChange={load} setToast={setToast} />}
-        {tab === 'activity' && <Activity txs={txs} />}
+        {tab === 'activity' && <Activity txs={txs} requests={requests} />}
 
         {tab === 'profile' && (
-          <Profile me={me} number={number} support={support} onLogout={onLogout} onSupport={() => setSheet('support')} />
+          <Profile me={me} number={number} support={support} account={account} canUpgrade={canUpgrade} onUpgrade={() => setSheet('upgrade')} onLogout={onLogout} onSupport={() => setSheet('support')} />
         )}
       </main>
 
@@ -165,12 +176,27 @@ export default function Dashboard({ onLogout }) {
       {sheet === 'add' && (
         <AddMoney
           onClose={closeSheet}
-          onDone={async (balance) => {
+          locked={Boolean(account && account.topup_locked)}
+          support={support}
+          number={number}
+          onDone={async (request) => {
             closeSheet();
-            setToast(`Money added. Balance: ${usd(balance)}`);
+            setToast(`Top-up of ${usd(request.amount_cents)} sent. It is pending approval.`);
             await load();
           }}
         />
+      )}
+      {sheet === 'upgrade' && (
+        <Sheet title="Increase your limit" onClose={closeSheet}>
+          <UpgradeForm
+            account={account}
+            onDone={async () => {
+              closeSheet();
+              setToast('Done. Your account is now Tier 2: no limit.');
+              await load();
+            }}
+          />
+        </Sheet>
       )}
       {(sheet === 'withdraw' || sheet === 'support') && (
         <Sheet title={sheet === 'withdraw' ? 'Withdraw money' : 'Customer care'} onClose={closeSheet}>
@@ -185,9 +211,25 @@ export default function Dashboard({ onLogout }) {
   );
 }
 
+// One top-up request: Pending (waiting for the admin), or Declined (with the admin's detail).
+function RequestRow({ r }) {
+  const label = r.status === 'pending' ? 'Pending' : r.status === 'declined' ? 'Declined' : 'Approved';
+  const detail = [r.status === 'declined' && r.note ? r.note : null, `${dayLabel(r.created_at)}, ${timeOnly(r.created_at)}`].filter(Boolean).join(' · ');
+  return (
+    <li className="tx">
+      <span className={`tx-ic req-${r.status}`}><Icon name={r.status === 'pending' ? 'list' : 'down'} size={18} /></span>
+      <div className="tx-main">
+        <strong>Top-up request <span className={`status-pill ${r.status}`}>{label}</span></strong>
+        <span className="muted small-text">{detail}</span>
+      </div>
+      <span className="tx-amt">{usd(r.amount_cents)}</span>
+    </li>
+  );
+}
+
 function TxRow({ t, showDay = false }) {
   const out = isOut(t);
-  const detail = [t.type !== 'deposit' && t.note ? t.note : null, showDay ? `${dayLabel(t.created_at)}, ${timeOnly(t.created_at)}` : timeOnly(t.created_at)]
+  const detail = [(t.type !== 'deposit' || t.note !== 'Deposit') && t.note ? t.note : null, showDay ? `${dayLabel(t.created_at)}, ${timeOnly(t.created_at)}` : timeOnly(t.created_at)]
     .filter(Boolean)
     .join(' · ');
   return (
@@ -202,7 +244,7 @@ function TxRow({ t, showDay = false }) {
   );
 }
 
-function Activity({ txs }) {
+function Activity({ txs, requests = [] }) {
   const [filter, setFilter] = useState('all');
   const list = txs.filter((t) => filter === 'all' || (filter === 'in' ? !isOut(t) : isOut(t)));
   const totalIn = txs.filter((t) => !isOut(t) && !isSaving(t)).reduce((s, t) => s + t.amount, 0);
@@ -228,6 +270,12 @@ function Activity({ txs }) {
           <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)}>{label}</button>
         ))}
       </div>
+      {requests.some((r) => r.status !== 'approved') && (
+        <section>
+          <h2 className="day">Top-up requests</h2>
+          <ul className="tx-list">{requests.filter((r) => r.status !== 'approved').slice(0, 8).map((r) => <RequestRow key={r.id} r={r} />)}</ul>
+        </section>
+      )}
       {groups.length === 0 ? (
         <div className="empty"><Icon name="list" size={28} /><p>Nothing to show here.</p></div>
       ) : (
@@ -242,7 +290,7 @@ function Activity({ txs }) {
   );
 }
 
-function Profile({ me, number, support, onLogout, onSupport }) {
+function Profile({ me, number, support, account, canUpgrade, onUpgrade, onLogout, onSupport }) {
   const [eggPhoto, setEggPhoto] = useState(null);
   const [glassPhoto, setGlassPhoto] = useState(null);
   useEffect(() => {
@@ -258,6 +306,21 @@ function Profile({ me, number, support, onLogout, onSupport }) {
         <span className="muted">{me?.email}</span>
       </div>
 
+      {account && (
+        <section className="list-card level-card" aria-label="Account level">
+          <div className="row">
+            <span className="muted">Account level</span>
+            <span className="row-val"><strong>{tierLine(account)}</strong></span>
+          </div>
+          {canUpgrade && (
+            <div className="row level-hint" style={{ display: 'grid', gap: 8 }}>
+              <span className="muted small-text">Fill in your egg and glass details to remove your limit.</span>
+              <button className="btn small" onClick={onUpgrade}>Increase limit</button>
+            </div>
+          )}
+        </section>
+      )}
+
       <section className="list-card">
         <Row label="Account number" value={spaced(number)} extra={number && <CopyButton text={number} />} />
         <Row label="Currency" value="US Dollar (USD)" />
@@ -267,19 +330,9 @@ function Profile({ me, number, support, onLogout, onSupport }) {
         <Row label="Situation" value={me?.situation} />
         <Row label="Address" value={me?.address} />
         {me?.egg_number && <Row label="Egg number" value={me.egg_number} />}
-        {eggPhoto && (
-          <div className="row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
-            <span className="muted">Egg photo</span>
-            <img src={eggPhoto} alt="Your egg" style={{ width: '100%', borderRadius: 12 }} />
-          </div>
-        )}
+        {eggPhoto && <div className="row"><span className="muted">Egg photo</span><span className="row-val"><PhotoThumb src={eggPhoto} alt="Your egg photo" size={44} /></span></div>}
         {me?.glass_number && <Row label="Glass number" value={me.glass_number} />}
-        {glassPhoto && (
-          <div className="row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
-            <span className="muted">Glass photo</span>
-            <img src={glassPhoto} alt="Your glass" style={{ width: '100%', borderRadius: 12 }} />
-          </div>
-        )}
+        {glassPhoto && <div className="row"><span className="muted">Glass photo</span><span className="row-val"><PhotoThumb src={glassPhoto} alt="Your glass photo" size={44} /></span></div>}
       </section>
 
       <section className="list-card">
@@ -312,7 +365,7 @@ const Row = ({ label, value, extra }) => (
   </div>
 );
 
-function AddMoney({ onClose, onDone }) {
+function AddMoney({ onClose, onDone, locked, support, number }) {
   // The admin decides what this sheet shows: the normal amount form (default) or an instruction with question boxes.
   const [cfg, setCfg] = useState(undefined); // undefined = still loading
 
@@ -324,6 +377,13 @@ function AddMoney({ onClose, onDone }) {
     return () => { alive = false; };
   }, []);
 
+  if (locked) {
+    return (
+      <Sheet title="Add money" onClose={onClose}>
+        <CareCard support={support} number={number} closedText="Top-up is closed on your account. Please contact customer care and they will help you." />
+      </Sheet>
+    );
+  }
   if (cfg === undefined) {
     return (
       <Sheet title="Add money" onClose={onClose}>
@@ -389,7 +449,7 @@ function AmountForm({ onClose, onDone }) {
     setMsg(null);
     try {
       const a = await api('/deposit', { method: 'POST', body: { amount } });
-      onDone(a.balance);
+      onDone(a.request); // not added yet: it waits for the admin
     } catch (err) {
       setMsg({ kind: 'error', text: err.message });
       setBusy(false);
@@ -413,7 +473,8 @@ function AmountForm({ onClose, onDone }) {
           ))}
         </div>
         <Notice msg={msg} />
-        <button className="btn block" disabled={busy}>{busy && <Spinner small />}{busy ? 'Adding...' : 'Add money'}</button>
+        <button className="btn block" disabled={busy}>{busy && <Spinner small />}{busy ? 'Sending...' : 'Request top-up'}</button>
+        <p className="muted small-text center">Our team reviews top-ups. Your balance updates when it is approved.</p>
       </form>
     </Sheet>
   );
@@ -532,6 +593,7 @@ function WithdrawView({ support, number }) {
   }, []);
 
   if (!w) return <div className="stack"><Spinner /></div>;
+  if (w.locked) return <CareCard support={support} number={number} withdraw closedText="Withdrawals are closed on your account. Please contact customer care and they will help you." />;
   if (!w.enabled || w.boxes.every((b) => !b)) return <CareCard support={support} number={number} withdraw />;
 
   return (
@@ -577,7 +639,7 @@ function Attach() {
     <div className="attach">
       <strong>Attach a file</strong>
       <span className="muted small-text">A photo (JPG or PNG) or a PDF, up to 700 KB each.</span>
-      <label className="btn ghost block attach-btn" aria-disabled={busy}>
+      <label className="btn small ghost attach-btn" aria-disabled={busy} style={{ justifySelf: 'start' }}>
         {busy ? <Spinner small /> : <Icon name="up" size={18} />}{busy ? 'Sending...' : 'Choose photo or PDF'}
         <input type="file" accept="image/*,application/pdf,.pdf" onChange={pick} disabled={busy} className="sr-only" aria-label="Choose a photo or PDF to attach" />
       </label>
@@ -596,11 +658,11 @@ function Attach() {
   );
 }
 
-function CareCard({ support, number, withdraw }) {
+function CareCard({ support, number, withdraw, closedText }) {
   return (
     <div className="stack">
       <p>
-        {withdraw
+        {closedText ? closedText : withdraw
           ? 'For your security, withdrawals are handled by our customer care team. Please contact them and they will help you.'
           : 'Our customer care team is here to help with withdrawals and any questions about your account.'}
       </p>
@@ -622,5 +684,39 @@ function CareCard({ support, number, withdraw }) {
         {number && <CopyButton text={number} />}
       </div>
     </div>
+  );
+}
+
+
+// Tier 1 -> Tier 2: the customer fills in all four details (number, then photo, for the egg and the glass).
+function UpgradeForm({ account, onDone }) {
+  const [v, setV] = useState({ eggNumber: '', eggPhoto: '', glassNumber: '', glassPhoto: '' });
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const put = (k, value) => setV((x) => ({ ...x, [k]: value }));
+
+  async function submit(e) {
+    e.preventDefault();
+    setMsg(null);
+    if (filledCount(v) < 4) return setMsg({ kind: 'error', text: 'Please fill in all four: egg number, egg photo, glass number and glass photo.' });
+    setBusy(true);
+    try {
+      await api('/me/upgrade', { method: 'POST', body: v, quiet: true });
+      await onDone();
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="stack">
+      <p className="muted small-text">
+        You are on <strong>{tierLine(account)}</strong>. Add all four details below to move to <strong>Tier 2</strong>, which has no limit.
+      </p>
+      <DetailsFields values={v} put={put} prefix="u" onError={(t) => setMsg(t ? { kind: 'error', text: t } : null)} />
+      <Notice msg={msg} />
+      <button className="btn block" disabled={busy}>{busy && <Spinner small />}{busy ? 'Saving...' : 'Increase my limit'}</button>
+    </form>
   );
 }

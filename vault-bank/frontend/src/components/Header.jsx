@@ -1,21 +1,32 @@
 import { useState } from 'react';
 import Icon from './Icons';
+import markUrl from '../assets/nuvpay-mark.png';
 
-export function Logo({ size = 30 }) {
-  // The N mark: a brushed-steel N on a black tile.
+// The Nuvpay logo mark (the N with the gold swoosh). With `tile` it sits on a dark rounded square so it also shows on light pages.
+export function Mark({ width = 120, tile = false }) {
+  const img = <img src={markUrl} alt="" width={tile ? Math.round(width * 0.72) : width} style={{ display: 'block', height: 'auto' }} />;
+  if (!tile) return img;
   return (
-    <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true">
-      <defs>
-        <linearGradient id="nv-steel" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#eef2f7" />
-          <stop offset="0.55" stopColor="#b3c0cf" />
-          <stop offset="1" stopColor="#7d8a99" />
-        </linearGradient>
-      </defs>
-      <rect x="2" y="2" width="96" height="96" rx="22" fill="#08090b" />
-      <rect x="2.5" y="2.5" width="95" height="95" rx="21.5" fill="none" stroke="#2a2f36" />
-      <path d="M31 72V28L69 72V28" fill="none" stroke="url(#nv-steel)" strokeWidth="9" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <span aria-hidden="true" style={{ display: 'grid', placeItems: 'center', width, height: width, borderRadius: Math.round(width * 0.24), background: '#08090b', flex: 'none' }}>
+      {img}
+    </span>
+  );
+}
+
+// The Nuvpay wordmark: "Nuv" in the text colour and "Pay" in steel, with the BANK . PAY . GROW line under it.
+export function Brand({ size = 'md', tagline = false, as: Tag = 'span' }) {
+  return (
+    <Tag className={`wordmark ${size}`} aria-label="Nuvpay">
+      <span className="wm-name" aria-hidden="true">
+        <span>Nuv</span>
+        <span className="wm-pay">Pay</span>
+      </span>
+      {tagline && (
+        <span className="wm-tag" aria-hidden="true">
+          <span>BANK</span><i /><span>PAY</span><i /><span>GROW</span>
+        </span>
+      )}
+    </Tag>
   );
 }
 
@@ -46,8 +57,8 @@ export default function Header({ user, onLogout }) {
   return (
     <header className="header">
       <div className="brand">
-        <Logo />
-        <span>Nuvpay</span>
+        <Mark width={40} tile />
+        <Brand size="sm" tagline />
         {user?.role === 'admin' && <span className="chip admin">Admin</span>}
       </div>
       <div className="header-right">

@@ -156,3 +156,18 @@ Everything customers save appears under **Answers received** on the same tab, wi
 
 ## Admin login (change email and password)
 In the admin page, the **Admin login** tab lets the admin change their own login email and/or password. The current password is always required. After a password change, every other device that was logged in as admin is logged out. Five wrong current-password tries in 15 minutes locks the form for a while. Changing the email here is safe: the `.env` admin is only created when there is no admin at all.
+
+## Forgot password (customers)
+On the log-in screen, **Forgot password?** asks for the email, sends a 6-digit code (same email setup as sign-up), then lets the customer choose a new password. The code lasts 10 minutes, allows 5 tries, and can be re-sent after 30 seconds. Other devices are logged out. The screen never reveals whether an email has an account. The admin account cannot be reset this way (use **Admin login** in the admin page).
+
+## Tiers and limits
+- **Tier 1** (no egg/glass details): the account may hold up to the Tier 1 limit ($50,000 to start).
+- **Tier 2** (all four details: egg number, egg photo, glass number, glass photo): no limit.
+- Admin page, **Limits** tab: switch asking for the details ON/OFF, and set the Tier 1 limit. Customers > Manage > **Limit**: set one customer's tier and custom limit (raise or lower any time).
+- The limit is the most an account may hold in total. It is checked when money is added (a customer top-up or the admin sending money).
+
+## Top-up requests and locks (admin)
+- **Top-up is now a request.** When a customer asks to top up (say $100) it shows **Pending** and no money moves. In the admin page the **Requests** tab shows a red number for what is waiting. Tap **Review**: you can change the amount, write a detail the customer will see, then **Approve** (the money is added, and it is written to the history and audit log) or **Decline**. A decided request can not be changed. A customer can have 5 waiting at once, and the account limit is checked again when you approve.
+- **Locks, one customer at a time.** Customers > **Manage** > **Locks**: set **Top-up** and/or **Withdraw** to *Locked* for that customer only. They see "closed on your account, contact customer care". Everyone else is not affected, and you can still send them money yourself.
+- The other features (top-up questions ON/OFF, withdrawal boxes, limits) are unchanged.
+
