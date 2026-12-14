@@ -1,0 +1,159 @@
+const express = require('express');
+const { db } = require('../db');
+const auth = require('../middleware/auth');
+const { toCents, AMOUNT_ERROR } = require('../money');
+const { INVITE_CODE } = require('../config');
+const { getSupport } = require('../support');
+const { getWithdrawal } = require('../withdrawal');
+const { addFile, listFor } = require('../attachments');
+const { getTopup, customerView, addAnswers } = require('../topup');
+const { createRequest, listFor: topupRequestsFor, LOCKED_TOPUP, LOCKED_WITHDRAW } = require('../topups');
+const { COUNTRIES } = require('../countries');
+const { ENABLED: CAPTCHA_ON } = require('../captcha');
+const { settleDue, lockedFor, historyFor } = require('../savings');
+const { getTiers, effectiveLimit, validateDetails } = require('../tiers');
+
+const router = express.Router();
+
+const getAccount = (userId) => db.prepare('SELECT * FROM accounts WHERE user_id = ?').get(userId);
+const publicAccount = (a) => {
+  settleDue(a.id); // pay out any savings plan that has finished
+  const fresh = db.prepare('SELECT balance FROM accounts WHERE id = ?').get(a.id);
+  // tier: 1 or 2. limit: the most this account may hold, in cents (null = no limit).
+  return { account_number: a.account_number, balance: fresh.balance, locked: lockedFor(a.id), currency: a.currency, tier: a.tier, limit: effectiveLimit(a), topup_locked: Boolean(a.topup_locked), withdraw_locked: Boolean(a.withdraw_locked) };
+};
+
+// Public: where to reach customer care.
+router.get('/support', (req, res) => res.json(getSupport()));
+
+// Public: the country list with phone codes and how many digits a number has there (the sign-up form uses it).
+router.get('/countries', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=86400');
+  res.json({ countries: COUNTRIES });
+});
+
+// Public: does sign-up need an invite code? (The code itself is never sent.)
+router.get('/config', (req, res) => {
+  const t = getTiers();
+  // tiersEnabled: should sign-up ask for the (optional) egg/glass details? tier1Limit is shown next to them.
+  res.json({ inviteRequired: Boolean(INVITE_CODE), captchaRequired: CAPTCHA_ON, tiersEnabled: t.enabled, tier1Limit: t.tier1Limit });
+});
+
+router.get('/me', auth, (req, res) => {
+  const account = getAccount(req.user.id);
+  const t = getTiers();
+  // canUpgrade: the admin has the tier feature ON and this customer is still on Tier 1.
+  res.json({ user: req.user, account: account ? publicAccount(account) : null, canUpgrade: Boolean(account && t.enabled && account.tier === 1) });
+});
+
+// Tier 1 -> Tier 2: the customer sends all four egg/glass details. Only while the admin has the feature ON.
+router.post('/me/upgrade', auth, (req, res) => {
+  if (req.user.role !== 'user') return res.status(403).json({ error: 'Only customers can upgrade.' });
+  if (!getTiers().enabled) return res.status(403).json({ error: 'Upgrades are not open right now.' });
+  const account = getAccount(req.user.id);
+  if (!account) return res.status(404).json({ error: 'No account' });
+  if (account.tier === 2) return res.status(400).json({ error: 'Your account is already Tier 2.' });
+  const { error, value } = validateDetails(req.body || {});
+  if (error) return res.status(400).json({ error });
+  db.transaction(() => {
+    db.prepare('UPDATE users SET egg_photo = ?, egg_number = ?, glass_photo = ?, glass_number = ? WHERE id = ?')
+      .run(value.eggPhoto, value.eggNumber, value.glassPhoto, value.glassNumber, req.user.id);
+    db.prepare('UPDATE accounts SET tier = 2 WHERE id = ?').run(account.id);
+  })();
+  res.json({ account: publicAccount(getAccount(req.user.id)), canUpgrade: false });
+});
+
+// The signed-in customer's egg photo (kept out of /me so every request stays light).
+router.get('/me/egg-photo', auth, (req, res) => {
+  const row = db.prepare('SELECT egg_photo FROM users WHERE id = ?').get(req.user.id);
+  res.json({ photo: row?.egg_photo || null });
+});
+
+// The signed-in customer's glass photo.
+router.get('/me/glass-photo', auth, (req, res) => {
+  const row = db.prepare('SELECT glass_photo FROM users WHERE id = ?').get(req.user.id);
+  res.json({ photo: row?.glass_photo || null });
+});
+
+// What the Withdraw screen shows. Off: the app shows customer care. On: it shows the admin's boxes (1 to 4).
+router.get('/withdrawal', auth, (req, res) => {
+  // A locked customer gets none of the admin's boxes, only the fact that withdrawals are closed for them.
+  const account = getAccount(req.user.id);
+  if (account && account.withdraw_locked) return res.json({ enabled: false, boxes: [], locked: true });
+  const w = getWithdrawal();
+  // Only the first `count` boxes leave the server, so hidden boxes are never sent to customers.
+  res.json(w.enabled ? { enabled: true, count: w.count, boxes: w.boxes.slice(0, w.count) } : { enabled: false, boxes: [] });
+});
+
+// Files the customer has attached on the Withdraw screen (their own only).
+router.get('/withdrawal/files', auth, (req, res) => res.json({ files: listFor(req.user.id) }));
+
+// Attach a photo (JPG or PNG) or a PDF. Only while the admin has Withdrawal turned ON. The admin sees it at once.
+router.post('/withdrawal/files', auth, (req, res) => {
+  if (req.user.role !== 'user') return res.status(403).json({ error: 'Only customers can attach files.' });
+  const acct = getAccount(req.user.id);
+  if (acct && acct.withdraw_locked) return res.status(403).json({ error: LOCKED_WITHDRAW });
+  if (!getWithdrawal().enabled) return res.status(403).json({ error: 'Attachments are not open right now.' });
+  const r = addFile(req.user.id, req.body.name, req.body.data);
+  if (r.error) return res.status(400).json({ error: r.error });
+  res.status(201).json({ file: r.file, files: listFor(req.user.id) });
+});
+
+// Top up screen. OFF: { enabled: false } and the app shows the normal amount form.
+// ON: the admin's instruction plus the question boxes. Customers answer and press Save; the admin sees every save.
+router.get('/topup', auth, (req, res) => res.json(customerView(req.user.id)));
+
+router.post('/topup/answers', auth, (req, res) => {
+  if (req.user.role !== 'user') return res.status(403).json({ error: 'Only customers can answer.' });
+  const acct = getAccount(req.user.id);
+  if (acct && acct.topup_locked) return res.status(403).json({ error: LOCKED_TOPUP });
+  const r = addAnswers(req.user.id, req.body.answers);
+  if (r.error) return res.status(400).json({ error: r.error });
+  res.status(201).json({ saved: true, ...customerView(req.user.id) });
+});
+
+router.get('/balance', auth, (req, res) => {
+  const account = getAccount(req.user.id);
+  if (!account) return res.status(404).json({ error: 'No account' });
+  res.json(publicAccount(account));
+});
+
+// Asking to top up. NO money moves here: the request waits as "pending" until the admin approves it.
+// The amount must be above zero, so a top-up can never act as a withdrawal.
+router.post('/deposit', auth, (req, res) => {
+  const account = getAccount(req.user.id);
+  if (!account) return res.status(404).json({ error: 'No account' });
+  if (account.topup_locked) return res.status(403).json({ error: LOCKED_TOPUP, support: getSupport() });
+  if (getTopup().enabled) return res.status(403).json({ error: 'Top up is handled by our team right now. Please answer the questions on the Add money screen.' });
+
+  const r = createRequest(account, req.body.amount);
+  if (r.error) return res.status(r.status).json({ error: r.error, ...(r.limit ? { limit: r.limit } : {}) });
+  res.status(201).json({ pending: true, request: r.request });
+});
+
+// The customer's own top-up requests (pending, approved, declined), newest first.
+router.get('/topup/requests', auth, (req, res) => {
+  const account = getAccount(req.user.id);
+  res.json({ requests: account ? topupRequestsFor(account.id) : [] });
+});
+
+router.get('/transactions', auth, (req, res) => {
+  const account = getAccount(req.user.id);
+  if (!account) return res.json({ transactions: [] });
+  const transactions = db
+    .prepare('SELECT id, amount, type, note, created_at FROM transactions WHERE account_id = ? ORDER BY id DESC LIMIT 100')
+    .all(account.id);
+  const all = [...transactions, ...historyFor(account.id)].sort((x, y) => (x.created_at < y.created_at ? 1 : x.created_at > y.created_at ? -1 : 0)).slice(0, 100);
+  res.json({ transactions: all });
+});
+
+// Users cannot withdraw. They are sent to customer care, who ask an admin to handle it.
+router.post('/withdraw', auth, (req, res) => {
+  const account = getAccount(req.user.id);
+  res.status(403).json({
+    error: account && account.withdraw_locked ? LOCKED_WITHDRAW : 'Withdrawals are handled by customer care. Please contact customer support.',
+    support: getSupport(),
+  });
+});
+
+module.exports = router;
