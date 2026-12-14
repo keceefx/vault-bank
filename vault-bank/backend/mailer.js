@@ -17,6 +17,15 @@ const transporter = smtpConfigured
     })
   : null;
 
+const rawSender = () => process.env.SMTP_FROM || process.env.MAIL_FROM || process.env.SMTP_USER || '';
+
+const fromAddress = () => {
+  const sender = rawSender().trim();
+  if (!sender) return '(not set)';
+  if (sender.includes('<') && sender.includes('>')) return sender;
+  return `"Nuvpay" <${sender}>`;
+};
+
 // Sends the sign-up code. With no SMTP settings (local development only),
 // the code is printed in the server terminal instead of being emailed.
 async function sendOtpEmail(to, code, minutes) {
@@ -25,7 +34,7 @@ async function sendOtpEmail(to, code, minutes) {
     return;
   }
   await transporter.sendMail({
-    from: process.env.MAIL_FROM || process.env.SMTP_USER,
+    from: fromAddress(),
     to,
     subject: `Your Nuvpay code: ${code}`,
     text:
@@ -48,7 +57,7 @@ async function sendResetEmail(to, code, minutes) {
     return;
   }
   await transporter.sendMail({
-    from: process.env.MAIL_FROM || process.env.SMTP_USER,
+    from: fromAddress(),
     to,
     subject: `Reset your Nuvpay password: code ${code}`,
     text:
@@ -64,8 +73,6 @@ async function sendResetEmail(to, code, minutes) {
   });
 }
 
-const fromAddress = () => process.env.MAIL_FROM || process.env.SMTP_USER || '(not set)';
-
 // One line for the server start-up log, so it is obvious whether codes are really emailed.
 function emailStatus() {
   if (!transporter) {
@@ -79,7 +86,7 @@ function emailStatus() {
 // Used by `npm run check-email`. Connects to the mail service and sends one test message.
 // Returns { ok: true } or { ok: false, reason } with a plain-English reason.
 async function checkEmail(to) {
-  if (!transporter) return { ok: false, reason: 'SMTP_HOST is empty in backend/.env, so no email can be sent. Fill in the SMTP_* lines and MAIL_FROM first.' };
+  if (!transporter) return { ok: false, reason: 'SMTP_HOST is empty in backend/.env, so no email can be sent. Fill in the SMTP_* lines and SMTP_FROM first.' };
   try {
     await transporter.verify();
   } catch (e) {
@@ -103,7 +110,7 @@ function explain(e) {
   const text = e.message || String(e);
   if (code === 'EAUTH' || e.responseCode === 535) return `The mail service rejected the username or password (${text}). Check SMTP_USER and SMTP_PASS. For Gmail, use an "app password", not your normal password.`;
   if (['ECONNECTION', 'ETIMEDOUT', 'ESOCKET', 'ECONNREFUSED', 'ENOTFOUND', 'EDNS'].includes(code)) return `Could not reach ${process.env.SMTP_HOST}:${process.env.SMTP_PORT || 587} (${text}). Check SMTP_HOST and SMTP_PORT. Port 465 needs SMTP_SECURE=true; port 587 needs SMTP_SECURE=false.`;
-  if (code === 'EENVELOPE' || [550, 553, 554].includes(e.responseCode)) return `The mail service refused the sender or the recipient (${text}). MAIL_FROM must be an address you have verified with your mail service.`;
+  if (code === 'EENVELOPE' || [550, 553, 554].includes(e.responseCode)) return `The mail service refused the sender or the recipient (${text}). SMTP_FROM must be an address you have verified with your mail service.`;
   return text;
 }
 
