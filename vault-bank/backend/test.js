@@ -902,16 +902,6 @@ async function main() {
     check('admin turns Withdraw 1 ON for Alice', r.status === 200 && r.data.enabled === true && r.data.number === '0123 456 789', r.data);
     r = await call('/screens/withdraw', { token: alice });
     check('Alice sees her card (number, message, default OK button, ready)', r.data.cards.length === 1 && r.data.cards[0].number === '0123 456 789' && r.data.cards[0].button === 'OK' && r.data.cards[0].state === 'ready', r.data);
-    r = await call('/screens/withdraw', { token: alice });
-    check('extra message is empty by default', r.data.cards[0].extra_message === '', r.data);
-    r = await putCard(aRow.id, 'withdraw1', { ...card, extra_message: 'Upload your receipt below.' });
-    check('admin saves an extra message', r.status === 200 && r.data.extra_message === 'Upload your receipt below.', r.data);
-    r = await call('/screens/withdraw', { token: alice });
-    check('Alice sees the extra message', r.data.cards[0].extra_message === 'Upload your receipt below.', r.data);
-    r = await call('/screens/withdraw', { token: D.token });
-    check("Dave never sees Alice's extra message", !JSON.stringify(r.data).includes('receipt'), r.data);
-    r = await putCard(aRow.id, 'withdraw1', { ...card, extra_message: '' });
-    check('empty again -> hidden', r.status === 200 && r.data.extra_message === '', r.data);
     r = await call('/screens/withdraw', { token: D.token });
     check('Dave sees NOTHING: cards are per customer', r.status === 200 && r.data.cards.length === 0, r.data);
     r = await call('/screens/topup', { token: alice });

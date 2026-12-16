@@ -61,11 +61,6 @@ db.exec(`
 `);
 
 // The amount the customer typed before the card appeared (older databases get the column here).
-// Extra message the admin can write on a card (shown just above the upload box on Withdraw cards).
-if (!db.prepare('PRAGMA table_info(customer_screens)').all().some((c) => c.name === 'extra_message')) {
-  db.exec("ALTER TABLE customer_screens ADD COLUMN extra_message TEXT NOT NULL DEFAULT ''");
-}
-
 if (!db.prepare('PRAGMA table_info(screen_requests)').all().some((c) => c.name === 'asked_cents')) {
   db.exec('ALTER TABLE screen_requests ADD COLUMN asked_cents INTEGER');
 }
@@ -82,7 +77,7 @@ const clean = (v, max, multiline = false) => {
 
 const blank = (slot) => ({
   slot, label: SLOTS[slot].label, kind: SLOTS[slot].kind, enabled: false,
-  title: '', message: '', number: '', button: '', success_message: '', failed_message: '', extra_message: '', reset_ms: 0,
+  title: '', message: '', number: '', button: '', success_message: '', failed_message: '', reset_ms: 0,
 });
 
 function getConfig(userId, slot) {
@@ -110,7 +105,7 @@ function customerCards(userId, kind, account) {
     if (!c.enabled) continue;
     const req = latest(userId, slot, c.reset_ms);
     cards.push({
-      slot, title: c.title, message: c.message, number: c.number, button: c.button || 'OK', extra_message: c.extra_message || '',
+      slot, title: c.title, message: c.message, number: c.number, button: c.button || 'OK',
       state: stateOf(req),
       asked_cents: req ? req.asked_cents : null,
       result_message: req && req.status !== 'pending' ? req.result_message : '',
@@ -174,7 +169,6 @@ function saveConfig(userId, slot, body) {
     button: clean(body.button, MAX.button),
     success_message: clean(body.success_message, MAX.result, true),
     failed_message: clean(body.failed_message, MAX.result, true),
-    extra_message: clean(body.extra_message, MAX.message, true),
   };
   for (const [k, v] of Object.entries(f)) {
     if (v === null) return { status: 400, error: `"${k.replace('_', ' ')}" is too long or has a character that is not allowed.` };
@@ -182,11 +176,11 @@ function saveConfig(userId, slot, body) {
   if (body.enabled && !f.title && !f.message && !f.number) return { status: 400, error: 'Write a title, a message or a number before turning this on.' };
   const old = getConfig(userId, slot);
   db.prepare(
-    `INSERT INTO customer_screens (user_id, slot, enabled, title, message, number, button, success_message, failed_message, extra_message, reset_ms)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO customer_screens (user_id, slot, enabled, title, message, number, button, success_message, failed_message, reset_ms)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id, slot) DO UPDATE SET enabled = excluded.enabled, title = excluded.title, message = excluded.message,
-       number = excluded.number, button = excluded.button, success_message = excluded.success_message, failed_message = excluded.failed_message, extra_message = excluded.extra_message`
-  ).run(userId, slot, body.enabled ? 1 : 0, f.title, f.message, f.number, f.button, f.success_message, f.failed_message, f.extra_message, old.reset_ms);
+       number = excluded.number, button = excluded.button, success_message = excluded.success_message, failed_message = excluded.failed_message`
+  ).run(userId, slot, body.enabled ? 1 : 0, f.title, f.message, f.number, f.button, f.success_message, f.failed_message, old.reset_ms);
   return adminCard(userId, slot);
 }
 

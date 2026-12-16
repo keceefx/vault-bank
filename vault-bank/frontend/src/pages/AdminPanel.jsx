@@ -750,7 +750,7 @@ function CustomerCards({ user, onChanged }) {
     setSlot(c.slot); setMsg(null);
     setForm({
       enabled: !!c.enabled, title: c.title || '', message: c.message || '', number: c.number || '', button: c.button || 'OK',
-      success_message: c.success_message || '', failed_message: c.failed_message || '', extra_message: c.extra_message || '',
+      success_message: c.success_message || '', failed_message: c.failed_message || '',
     });
   }
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
@@ -808,9 +808,6 @@ function CustomerCards({ user, onChanged }) {
           <div className="field"><label htmlFor="cc-msg">Message</label><textarea id="cc-msg" rows={4} maxLength={1000} value={form.message} onChange={set('message')} /></div>
           <div className="field"><label htmlFor="cc-num">Number in the dotted box <span className="muted small-text">(has a Copy button)</span></label><input id="cc-num" maxLength={60} value={form.number} onChange={set('number')} /></div>
           <div className="field"><label htmlFor="cc-btn">Button text</label><input id="cc-btn" maxLength={24} value={form.button} onChange={set('button')} placeholder="OK" /></div>
-          {slot.startsWith('withdraw') && (
-            <div className="field"><label htmlFor="cc-extra">Extra message <span className="muted small-text">(shown just above the upload box; leave empty to show nothing)</span></label><textarea id="cc-extra" rows={3} maxLength={1000} value={form.extra_message} onChange={set('extra_message')} /></div>
-          )}
           <div className="field"><label htmlFor="cc-ok">Message when Successful</label><textarea id="cc-ok" rows={2} maxLength={500} value={form.success_message} onChange={set('success_message')} placeholder="Successful." /></div>
           <div className="field"><label htmlFor="cc-no">Message when Failed</label><textarea id="cc-no" rows={2} maxLength={500} value={form.failed_message} onChange={set('failed_message')} placeholder="Failed." /></div>
           <Notice msg={msg} />

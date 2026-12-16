@@ -564,5 +564,3 @@ button.plan { cursor: pointer; }
 
 .ask-amount { display: block; margin-top: 2px; font-size: 0.9rem; }
 .file-name .status-pill { justify-self: start; margin-left: 0; }
-
-.screen-extra { margin: 0; padding: 12px 14px; border-radius: 14px; background: var(--surface-2, rgba(128,128,128,.12)); white-space: pre-wrap; overflow-wrap: anywhere; text-align: center; }

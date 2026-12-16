@@ -187,5 +187,3 @@ The older **Withdrawal (all)** and **Top-up (all)** tabs still apply to every cu
 
 ## Uploads on the Withdrawal screen
 Customers can attach a photo (JPG/PNG) or a PDF (up to 700 KB each, 10 files) on the Withdraw screen whenever Withdrawal is ON for them (the boxes, or a Withdrawal card). You see every file in the admin **Attachments** tab, and a withdraw request in **Requests** says how many files that customer uploaded.
-
-**Extra message on Withdraw cards:** in Manage → Cards → Withdraw 1 / Withdraw 2 there is an "Extra message" box. What you write shows to that customer just above the upload (photo / PDF) box. Leave it empty and nothing shows.

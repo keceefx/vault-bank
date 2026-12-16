@@ -654,7 +654,7 @@ function WithdrawView({ support, number, balance = 0 }) {
   const summary = shownAmount && <AmountSummary label="Withdraw amount" amount={shownAmount} onChange={settled ? null : () => setAsked(null)} />;
 
   // Cards the admin switched ON for this customer replace everything else on this screen.
-  if (sc.cards.length) return <div className="stack">{summary}<ScreenCards cards={sc.cards} reload={reload} amount={shownAmount} />{sc.cards.filter((c) => c.extra_message).map((c) => <p className="screen-extra" key={c.slot}>{c.extra_message}</p>)}<Attach /></div>;
+  if (sc.cards.length) return <div className="stack">{summary}<ScreenCards cards={sc.cards} reload={reload} amount={shownAmount} /><Attach /></div>;
   if (!w.enabled || w.boxes.every((b) => !b)) return <div className="stack">{summary}<CareCard support={support} number={number} withdraw /></div>;
 
   return (
