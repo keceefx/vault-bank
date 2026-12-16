@@ -7,22 +7,23 @@
 // Paying out a customer's own savings is never blocked, and neither is taking money out.
 // The admin switch only controls whether customers are ASKED for the egg/glass details (at sign-up and in the app).
 // Limits themselves always apply.
-const { db } = require('./db');
+const { db, pool, ready } = require('./db');
 const { toCents } = require('./money');
 const { lockedFor } = require('./savings');
 
 const DEFAULT_TIER1_LIMIT = 50_000 * 100; // $50,000 in cents
 const LIMIT_ERROR = 'Enter an amount between $0.01 and $1,000,000.00';
 
-const usd = (cents) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const usd = (cents) => `$${(Number(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-function read(keys) {
-  const rows = db.prepare(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => '?').join(',')})`).all(...keys);
+async function read(keys) {
+  await ready;
+  const { rows } = await db.query('SELECT key, value FROM settings WHERE key = ANY($1)', [keys]);
   return Object.fromEntries(rows.map((r) => [r.key, r.value]));
 }
 
-function getTiers() {
-  const m = read(['tiers_enabled', 'tier1_limit']);
+async function getTiers() {
+  const m = await read(['tiers_enabled', 'tier1_limit']);
   const limit = Number(m.tier1_limit);
   return {
     enabled: m.tiers_enabled !== '0', // ON until the admin turns it off
@@ -31,35 +32,57 @@ function getTiers() {
 }
 
 // Returns { error } or the saved settings. `tier1Limit` is what the admin typed, in dollars (e.g. "50000").
-function setTiers({ enabled, tier1Limit }) {
+async function setTiers({ enabled, tier1Limit }) {
   if (typeof enabled !== 'boolean') return { error: 'enabled must be true or false.' };
   const cents = toCents(tier1Limit);
   if (cents === null) return { error: `Tier 1 limit: ${LIMIT_ERROR}` };
-  const put = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
-  db.transaction(() => {
-    put.run('tiers_enabled', enabled ? '1' : '0');
-    put.run('tier1_limit', String(cents));
-  })();
+
+  await ready;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const upsertSql = `
+      INSERT INTO settings (key, value) VALUES ($1, $2)
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    `;
+    await client.query(upsertSql, ['tiers_enabled', enabled ? '1' : '0']);
+    await client.query(upsertSql, ['tier1_limit', String(cents)]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
   return getTiers();
 }
 
 // The limit that applies to one account, in cents. null means no limit.
 // A custom limit set by the admin wins; otherwise Tier 2 has none and Tier 1 uses the Tier 1 limit.
-function effectiveLimit(account) {
-  if (account.limit_cents !== null && account.limit_cents !== undefined) return account.limit_cents;
-  return account.tier === 2 ? null : getTiers().tier1Limit;
+async function effectiveLimit(account) {
+  if (account.limit_cents !== null && account.limit_cents !== undefined) return Number(account.limit_cents);
+  if (account.tier === 2) return null;
+  const t = await getTiers();
+  return t.tier1Limit;
 }
 
 // Would holding `newTotal` break this account's limit? Returns an error text, or null when it is fine.
 // (Only called when money is being added, so an account that is already over a lowered limit can still pay out and withdraw.)
-function overLimitMessage(account, newTotal, { who = 'your' } = {}) {
-  const limit = effectiveLimit(account);
-  if (limit === null || newTotal <= limit) return null;
+async function overLimitMessage(account, newTotal, { who = 'your' } = {}) {
+  const limit = await effectiveLimit(account);
+  if (limit === null || Number(newTotal) <= limit) return null;
   return { limit, text: `That would take ${who} account over its limit of ${usd(limit)}.` };
 }
 
 // Balance + money locked in savings = what the account holds.
-const holdings = (account) => db.prepare('SELECT balance FROM accounts WHERE id = ?').get(account.id).balance + lockedFor(account.id);
+async function holdings(account) {
+  await ready;
+  const { rows } = await db.query('SELECT balance FROM accounts WHERE id = $1', [account.id]);
+  const balance = Number(rows[0]?.balance ?? account.balance ?? 0);
+  const locked = await lockedFor(account.id);
+  return balance + locked;
+}
 
 // ---- the egg / glass details that make an account Tier 2 ----
 const PHOTO_PREFIX = 'data:image/jpeg;base64,';
@@ -81,15 +104,19 @@ function validateDetails(b) {
 }
 
 // Admin: set one customer's tier and optional custom limit. `limit` empty/null = use the tier's normal limit.
-function setCustomerLimit(userId, { tier, limit }) {
+async function setCustomerLimit(userId, { tier, limit }) {
   if (tier !== 1 && tier !== 2) return { error: 'Tier must be 1 or 2.' };
   let cents = null;
   if (limit !== undefined && limit !== null && String(limit).trim() !== '') {
     cents = toCents(limit);
     if (cents === null) return { error: `Custom limit: ${LIMIT_ERROR}` };
   }
-  const r = db.prepare('UPDATE accounts SET tier = ?, limit_cents = ? WHERE user_id = ?').run(tier, cents, userId);
-  if (r.changes !== 1) return { error: 'Customer not found.' };
+  await ready;
+  const res = await db.query(
+    'UPDATE accounts SET tier = $1, limit_cents = $2 WHERE user_id = $3',
+    [tier, cents, userId]
+  );
+  if (res.rowCount !== 1) return { error: 'Customer not found.' };
   return { ok: true };
 }
 

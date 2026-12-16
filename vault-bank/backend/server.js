@@ -1,6 +1,6 @@
 require('./config');
 const { emailStatus } = require('./mailer');
-require('./db'); // creates tables and the admin account on first run
+const { ready } = require('./db'); // creates tables and seeds the admin account asynchronously
 const express = require('express');
 const cors = require('cors');
 
@@ -34,7 +34,15 @@ app.use((err, req, res, next) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`Nuvpay API running on http://localhost:${PORT}`);
-  console.log(emailStatus());
-});
+
+ready
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`Nuvpay API running on http://localhost:${PORT}`);
+      console.log(emailStatus());
+    });
+  })
+  .catch((err) => {
+    console.error('Database initialization failed:', err);
+    process.exit(1);
+  });

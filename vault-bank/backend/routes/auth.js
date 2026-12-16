@@ -1,7 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
-const { db, createUser } = require('../db');
+const { db, pool, createUser } = require('../db');
 const { SECRET, OTP, INVITE_CODE } = require('../config');
 const { sendOtpEmail, sendResetEmail } = require('../mailer');
 const { getTiers, anyDetails, validateDetails } = require('../tiers');
@@ -55,7 +55,7 @@ const digest = (s) => crypto.createHash('sha256').update(String(s ?? '').trim())
 const inviteOk = (given) => crypto.timingSafeEqual(digest(given), digest(INVITE_CODE));
 const minutes = () => Math.round(OTP.ttlMs / 60000);
 
-function validateSignup(b) {
+async function validateSignup(b) {
   const name = String(b.name || '').trim();
   const email = emailOf(b);
   const password = String(b.password || '');
@@ -81,7 +81,8 @@ function validateSignup(b) {
   // The egg/glass details are optional. All four filled in = Tier 2 (no limit); left empty = Tier 1 (limited).
   // If the admin has turned the tier feature off, customers are not asked, so anything sent is ignored.
   let details = { eggPhoto: '', eggNumber: '', glassPhoto: '', glassNumber: '' };
-  if (getTiers().enabled && anyDetails(b)) {
+  const tiers = await getTiers();
+  if (tiers.enabled && anyDetails(b)) {
     const d = validateDetails(b);
     if (d.error) return { error: d.error };
     details = d.value;
@@ -91,7 +92,7 @@ function validateSignup(b) {
 }
 
 function waitMessage(lastSentAt) {
-  const secs = Math.max(1, Math.ceil((lastSentAt + OTP.resendMs - Date.now()) / 1000));
+  const secs = Math.max(1, Math.ceil((Number(lastSentAt) + OTP.resendMs - Date.now()) / 1000));
   return `Please wait ${secs} seconds before asking for another code`;
 }
 
@@ -111,14 +112,17 @@ router.post('/register/start', async (req, res) => {
       return res.status(403).json({ error: 'That invite code is not valid' });
     }
   }
-  const { error, value } = validateSignup(req.body);
+  const { error, value } = await validateSignup(req.body);
   if (error) return res.status(400).json({ error });
 
-  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(value.email)) {
+  const existingUser = await db.query('SELECT 1 FROM users WHERE email = $1 LIMIT 1', [value.email]);
+  if (existingUser.rowCount > 0) {
     return res.status(409).json({ error: 'That email is already registered' });
   }
-  const existing = db.prepare('SELECT last_sent_at FROM pending_registrations WHERE email = ?').get(value.email);
-  if (existing && Date.now() - existing.last_sent_at < OTP.resendMs) {
+
+  const pendingRes = await db.query('SELECT last_sent_at FROM pending_registrations WHERE email = $1', [value.email]);
+  const existing = pendingRes.rows[0];
+  if (existing && Date.now() - Number(existing.last_sent_at) < OTP.resendMs) {
     return res.status(429).json({ error: waitMessage(existing.last_sent_at) });
   }
   record(`start:${req.ip}`, HOUR);
@@ -128,18 +132,23 @@ router.post('/register/start', async (req, res) => {
   const code = newCode();
   const now = Date.now();
 
-  db.prepare(
+  await db.query(
     `INSERT INTO pending_registrations (email, payload, code_hash, attempts, expires_at, last_sent_at)
-     VALUES (?, ?, ?, 0, ?, ?)
-     ON CONFLICT(email) DO UPDATE SET payload = excluded.payload, code_hash = excluded.code_hash,
-       attempts = 0, expires_at = excluded.expires_at, last_sent_at = excluded.last_sent_at`
-  ).run(value.email, payload, hashCode(value.email, code), now + OTP.ttlMs, now);
+     VALUES ($1, $2, $3, 0, $4, $5)
+     ON CONFLICT (email) DO UPDATE SET
+       payload = EXCLUDED.payload,
+       code_hash = EXCLUDED.code_hash,
+       attempts = 0,
+       expires_at = EXCLUDED.expires_at,
+       last_sent_at = EXCLUDED.last_sent_at`,
+    [value.email, payload, hashCode(value.email, code), now + OTP.ttlMs, now]
+  );
 
   try {
     await sendOtpEmail(value.email, code, minutes());
   } catch (e) {
     console.error('Could not send email:', e.message);
-    db.prepare('DELETE FROM pending_registrations WHERE email = ?').run(value.email);
+    await db.query('DELETE FROM pending_registrations WHERE email = $1', [value.email]);
     return res.status(502).json({ error: 'We could not send the email. Please try again.' });
   }
 
@@ -157,18 +166,20 @@ router.post('/register/resend', async (req, res) => {
   if (tooMany(`resend:${req.ip}`, 10, HOUR)) {
     return res.status(429).json({ error: 'Too many requests. Try again later.' });
   }
-  const row = db.prepare('SELECT last_sent_at FROM pending_registrations WHERE email = ?').get(email);
+  const { rows } = await db.query('SELECT last_sent_at FROM pending_registrations WHERE email = $1', [email]);
+  const row = rows[0];
   if (!row) return res.status(400).json({ error: 'No sign-up in progress for that email. Please start again.' });
-  if (Date.now() - row.last_sent_at < OTP.resendMs) {
+  if (Date.now() - Number(row.last_sent_at) < OTP.resendMs) {
     return res.status(429).json({ error: waitMessage(row.last_sent_at) });
   }
   record(`resend:${req.ip}`, HOUR);
 
   const code = newCode();
   const now = Date.now();
-  db.prepare(
-    'UPDATE pending_registrations SET code_hash = ?, attempts = 0, expires_at = ?, last_sent_at = ? WHERE email = ?'
-  ).run(hashCode(email, code), now + OTP.ttlMs, now, email);
+  await db.query(
+    'UPDATE pending_registrations SET code_hash = $1, attempts = 0, expires_at = $2, last_sent_at = $3 WHERE email = $4',
+    [hashCode(email, code), now + OTP.ttlMs, now, email]
+  );
 
   try {
     await sendOtpEmail(email, code, minutes());
@@ -185,7 +196,7 @@ router.post('/register/resend', async (req, res) => {
 });
 
 // Step 2: the person types the code from their email. Right code = account created and logged in.
-router.post('/register/verify', (req, res) => {
+router.post('/register/verify', async (req, res) => {
   if (tooMany(`verify:${req.ip}`, 30, 15 * 60 * 1000)) {
     return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
   }
@@ -195,39 +206,38 @@ router.post('/register/verify', (req, res) => {
   const code = String(req.body.code || '').trim();
   if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: 'Enter the 6-digit code' });
 
-  const row = db.prepare('SELECT * FROM pending_registrations WHERE email = ?').get(email);
+  const { rows } = await db.query('SELECT * FROM pending_registrations WHERE email = $1', [email]);
+  const row = rows[0];
   if (!row) return res.status(400).json({ error: 'No sign-up in progress for that email. Please start again.' });
-  if (Date.now() > row.expires_at) {
+  if (Date.now() > Number(row.expires_at)) {
     return res.status(400).json({ error: 'That code has expired. Request a new one.' });
   }
-  if (row.attempts >= OTP.maxAttempts) {
+  if (Number(row.attempts) >= OTP.maxAttempts) {
     return res.status(429).json({ error: 'Too many wrong codes. Request a new code.' });
   }
 
   if (!sameHash(hashCode(email, code), row.code_hash)) {
-    db.prepare('UPDATE pending_registrations SET attempts = attempts + 1 WHERE email = ?').run(email);
-    const left = OTP.maxAttempts - row.attempts - 1;
+    await db.query('UPDATE pending_registrations SET attempts = attempts + 1 WHERE email = $1', [email]);
+    const left = OTP.maxAttempts - Number(row.attempts) - 1;
     return res.status(400).json({
       error: left > 0 ? `Wrong code. ${left} ${left === 1 ? 'try' : 'tries'} left.` : 'Too many wrong codes. Request a new code.',
     });
   }
 
-  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) {
-    db.prepare('DELETE FROM pending_registrations WHERE email = ?').run(email);
+  const existingUser = await db.query('SELECT 1 FROM users WHERE email = $1 LIMIT 1', [email]);
+  if (existingUser.rowCount > 0) {
+    await db.query('DELETE FROM pending_registrations WHERE email = $1', [email]);
     return res.status(409).json({ error: 'That email is already registered' });
   }
 
   const data = JSON.parse(row.payload);
-  const user = createUser({ ...data, role: 'user' });
-  db.prepare('DELETE FROM pending_registrations WHERE email = ?').run(email);
-  res.status(201).json({ token: sign(user.id), user });
+  const user = await createUser({ ...data, role: 'user' });
+  await db.query('DELETE FROM pending_registrations WHERE email = $1', [email]);
+  res.status(201).json({ token: await sign(user.id), user });
 });
 
 // ---------- Forgot password ----------
-// Step 1: the customer types their email. We always answer the same way, whether or not an account exists,
-// so nobody can use this page to find out who has an account. The code is only ever emailed, never shown on screen
-// (showing it would let anyone reset anyone's password). Admins do not use this: they change their login in the admin page.
-router.post('/password/forgot', (req, res) => {
+router.post('/password/forgot', async (req, res) => {
   if (tooMany(`forgot:${req.ip}`, 20, HOUR)) {
     return res.status(429).json({ error: 'Too many requests. Try again later.' });
   }
@@ -236,22 +246,27 @@ router.post('/password/forgot', (req, res) => {
   if (!EMAIL_RE.test(email) || email.length > 120) return res.status(400).json({ error: 'Enter a valid email' });
   record(`forgot:${req.ip}`, HOUR);
 
-  const user = db.prepare("SELECT id FROM users WHERE email = ? AND role = 'user'").get(email);
-  // Test mode (OTP_ON_SCREEN=true) shows the code on screen. An email with no account gets a made-up code
-  // that will not work, so the screen never reveals which emails have accounts.
+  const userRes = await db.query("SELECT id FROM users WHERE email = $1 AND role = 'user'", [email]);
+  const user = userRes.rows[0];
   let shownCode = SHOW_CODE && !user ? newCode() : null;
   if (user && !tooMany(`forgot-email:${email}`, 5, HOUR)) {
-    const row = db.prepare('SELECT last_sent_at FROM password_resets WHERE email = ?').get(email);
-    if (!row || Date.now() - row.last_sent_at >= OTP.resendMs) {
+    const resetRes = await db.query('SELECT last_sent_at FROM password_resets WHERE email = $1', [email]);
+    const row = resetRes.rows[0];
+    if (!row || Date.now() - Number(row.last_sent_at) >= OTP.resendMs) {
       record(`forgot-email:${email}`, HOUR);
       const code = newCode();
       if (SHOW_CODE) shownCode = code;
       const now = Date.now();
-      db.prepare(
-        `INSERT INTO password_resets (email, code_hash, attempts, expires_at, last_sent_at) VALUES (?, ?, 0, ?, ?)
-         ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, attempts = 0,
-           expires_at = excluded.expires_at, last_sent_at = excluded.last_sent_at`
-      ).run(email, hashCode(`reset:${email}`, code), now + OTP.ttlMs, now);
+      await db.query(
+        `INSERT INTO password_resets (email, code_hash, attempts, expires_at, last_sent_at)
+         VALUES ($1, $2, 0, $3, $4)
+         ON CONFLICT (email) DO UPDATE SET
+           code_hash = EXCLUDED.code_hash,
+           attempts = 0,
+           expires_at = EXCLUDED.expires_at,
+           last_sent_at = EXCLUDED.last_sent_at`,
+        [email, hashCode(`reset:${email}`, code), now + OTP.ttlMs, now]
+      );
       // Sent in the background so the answer takes the same time either way.
       sendResetEmail(email, code, minutes()).catch((e) => console.error('Could not send reset email:', e.message));
     }
@@ -260,7 +275,7 @@ router.post('/password/forgot', (req, res) => {
 });
 
 // Step 2: the emailed code plus a new password. Every failure gets the same message.
-router.post('/password/reset', (req, res) => {
+router.post('/password/reset', async (req, res) => {
   if (tooMany(`reset:${req.ip}`, 30, 15 * 60 * 1000)) {
     return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
   }
@@ -273,33 +288,51 @@ router.post('/password/reset', (req, res) => {
   if (newPassword.length < 8 || newPassword.length > 72) return res.status(400).json({ error: 'Password must be 8 to 72 characters' });
 
   const BAD = 'That code is not right or has expired. Check it, or ask for a new one.';
-  const row = db.prepare('SELECT * FROM password_resets WHERE email = ?').get(email);
-  if (!row || Date.now() > row.expires_at) return res.status(400).json({ error: BAD });
-  if (row.attempts >= OTP.maxAttempts) {
-    db.prepare('DELETE FROM password_resets WHERE email = ?').run(email);
+  const { rows } = await db.query('SELECT * FROM password_resets WHERE email = $1', [email]);
+  const row = rows[0];
+  if (!row || Date.now() > Number(row.expires_at)) return res.status(400).json({ error: BAD });
+  if (Number(row.attempts) >= OTP.maxAttempts) {
+    await db.query('DELETE FROM password_resets WHERE email = $1', [email]);
     return res.status(400).json({ error: BAD });
   }
   if (!sameHash(hashCode(`reset:${email}`, code), row.code_hash)) {
-    if (row.attempts + 1 >= OTP.maxAttempts) db.prepare('DELETE FROM password_resets WHERE email = ?').run(email);
-    else db.prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE email = ?').run(email);
+    if (Number(row.attempts) + 1 >= OTP.maxAttempts) {
+      await db.query('DELETE FROM password_resets WHERE email = $1', [email]);
+    } else {
+      await db.query('UPDATE password_resets SET attempts = attempts + 1 WHERE email = $1', [email]);
+    }
     return res.status(400).json({ error: BAD });
   }
 
-  const user = db.prepare("SELECT id FROM users WHERE email = ? AND role = 'user'").get(email);
+  const userRes = await db.query("SELECT id FROM users WHERE email = $1 AND role = 'user'", [email]);
+  const user = userRes.rows[0];
   if (!user) {
-    db.prepare('DELETE FROM password_resets WHERE email = ?').run(email);
+    await db.query('DELETE FROM password_resets WHERE email = $1', [email]);
     return res.status(400).json({ error: BAD });
   }
-  db.transaction(() => {
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const newHash = await bcrypt.hash(newPassword, 10);
     // The version bump logs out every device that was signed in with the old password.
-    db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
-      .run(bcrypt.hashSync(newPassword, 10), user.id);
-    db.prepare('DELETE FROM password_resets WHERE email = ?').run(email);
-  })();
+    await client.query(
+      'UPDATE users SET password_hash = $1, token_version = token_version + 1 WHERE id = $2',
+      [newHash, user.id]
+    );
+    await client.query('DELETE FROM password_resets WHERE email = $1', [email]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
   res.json({ ok: true });
 });
 
-router.post('/login', (req, res) => {
+router.post('/login', async (req, res) => {
   if (tooMany(`login:${req.ip}`, 10, 15 * 60 * 1000)) {
     return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
   }
@@ -307,17 +340,16 @@ router.post('/login', (req, res) => {
 
   const email = emailOf(req.body);
   const password = String(req.body.password || '');
-  const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  const { rows } = await db.query('SELECT * FROM users WHERE email = $1', [email]);
+  const row = rows[0];
 
   if (!row || !bcrypt.compareSync(password, row.password_hash)) {
     record(`login:${req.ip}`, 15 * 60 * 1000);
     return res.status(401).json({ error: 'Invalid email or password' });
   }
 
-  res.json({
-    token: sign(row.id),
-    user: { id: row.id, name: row.name, email: row.email, role: row.role },
-  });
+  const { password_hash, token_version, egg_photo, glass_photo, ...user } = row;
+  res.json({ token: await sign(row.id), user });
 });
 
 module.exports = router;
