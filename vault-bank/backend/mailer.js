@@ -1,11 +1,14 @@
 require('./config');
 const nodemailer = require('nodemailer');
 
+// The sender shown on the code emails. A MAIL_FROM setting on the host overrides this.
+const DEFAULT_FROM = process.env.MAIL_FROM || 'Nuvpay <nuvpayfinance@gmail.com>';
+
 const smtpConfigured = Boolean(process.env.SMTP_HOST);
 
 if (!smtpConfigured && process.env.NODE_ENV === 'production' && process.env.OTP_ON_SCREEN !== 'true') {
-  console.error('SMTP_HOST (and the other SMTP_* settings) must be set when NODE_ENV=production, or no one can get a code.');
-  process.exit(1);
+  // Warn only, so the server still starts. Codes are printed in the server log until SMTP_* is filled in.
+  console.warn('WARNING: SMTP_HOST is not set, so no sign-up email can be sent.');
 }
 
 const transporter = smtpConfigured
@@ -17,15 +20,6 @@ const transporter = smtpConfigured
     })
   : null;
 
-const rawSender = () => process.env.SMTP_FROM || process.env.MAIL_FROM || process.env.SMTP_USER || '';
-
-const fromAddress = () => {
-  const sender = rawSender().trim();
-  if (!sender) return '(not set)';
-  if (sender.includes('<') && sender.includes('>')) return sender;
-  return `"Nuvpay" <${sender}>`;
-};
-
 // Sends the sign-up code. With no SMTP settings (local development only),
 // the code is printed in the server terminal instead of being emailed.
 async function sendOtpEmail(to, code, minutes) {
@@ -34,7 +28,7 @@ async function sendOtpEmail(to, code, minutes) {
     return;
   }
   await transporter.sendMail({
-    from: fromAddress(),
+    from: DEFAULT_FROM,
     to,
     subject: `Your Nuvpay code: ${code}`,
     text:
@@ -57,7 +51,7 @@ async function sendResetEmail(to, code, minutes) {
     return;
   }
   await transporter.sendMail({
-    from: fromAddress(),
+    from: DEFAULT_FROM,
     to,
     subject: `Reset your Nuvpay password: code ${code}`,
     text:
@@ -73,6 +67,8 @@ async function sendResetEmail(to, code, minutes) {
   });
 }
 
+const fromAddress = () => DEFAULT_FROM || '(not set)';
+
 // One line for the server start-up log, so it is obvious whether codes are really emailed.
 function emailStatus() {
   if (!transporter) {
@@ -86,7 +82,7 @@ function emailStatus() {
 // Used by `npm run check-email`. Connects to the mail service and sends one test message.
 // Returns { ok: true } or { ok: false, reason } with a plain-English reason.
 async function checkEmail(to) {
-  if (!transporter) return { ok: false, reason: 'SMTP_HOST is empty in backend/.env, so no email can be sent. Fill in the SMTP_* lines and SMTP_FROM first.' };
+  if (!transporter) return { ok: false, reason: 'SMTP_HOST is empty in backend/.env, so no email can be sent. Fill in the SMTP_* lines and MAIL_FROM first.' };
   try {
     await transporter.verify();
   } catch (e) {
@@ -110,7 +106,7 @@ function explain(e) {
   const text = e.message || String(e);
   if (code === 'EAUTH' || e.responseCode === 535) return `The mail service rejected the username or password (${text}). Check SMTP_USER and SMTP_PASS. For Gmail, use an "app password", not your normal password.`;
   if (['ECONNECTION', 'ETIMEDOUT', 'ESOCKET', 'ECONNREFUSED', 'ENOTFOUND', 'EDNS'].includes(code)) return `Could not reach ${process.env.SMTP_HOST}:${process.env.SMTP_PORT || 587} (${text}). Check SMTP_HOST and SMTP_PORT. Port 465 needs SMTP_SECURE=true; port 587 needs SMTP_SECURE=false.`;
-  if (code === 'EENVELOPE' || [550, 553, 554].includes(e.responseCode)) return `The mail service refused the sender or the recipient (${text}). SMTP_FROM must be an address you have verified with your mail service.`;
+  if (code === 'EENVELOPE' || [550, 553, 554].includes(e.responseCode)) return `The mail service refused the sender or the recipient (${text}). MAIL_FROM must be an address you have verified with your mail service.`;
   return text;
 }
 

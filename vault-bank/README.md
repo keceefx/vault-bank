@@ -171,3 +171,21 @@ On the log-in screen, **Forgot password?** asks for the email, sends a 6-digit c
 - **Locks, one customer at a time.** Customers > **Manage** > **Locks**: set **Top-up** and/or **Withdraw** to *Locked* for that customer only. They see "closed on your account, contact customer care". Everyone else is not affected, and you can still send them money yourself.
 - The other features (top-up questions ON/OFF, withdrawal boxes, limits) are unchanged.
 
+
+## Customer cards (Withdraw 1, Withdraw 2, Top-up 1, Top-up 2)
+
+In the admin page, open **Customers → Manage** and use the **Cards** buttons. Each card has its own title, message, the number in the dotted box (with a Copy button), button text, and the messages shown for Successful and Failed. Cards belong to ONE customer only. When a card is ON, that customer's Withdraw (or Add money) screen shows only the cards.
+
+The customer taps the button and sees **Pending review**. In **Requests → Customer cards**, the admin accepts (Successful) or rejects (Failed) and can edit the message the customer sees. Top-up cards can also add an amount to the balance when accepted.
+
+The older **Withdrawal (all)** and **Top-up (all)** tabs still apply to every customer.
+
+## Amount first: Withdraw and Add money
+- **Withdraw:** the customer first types (or taps) the amount. It can **not** be more than their balance: the app says so, and the server refuses it too. Only then do they see what you wrote for them (their Withdraw cards, the boxes, or customer care). Tapping **OK** on a card sends the amount with it, and you see it in **Requests** ("Wants to withdraw $125.50").
+- **Add money:** the customer first types the amount, then sees their Top-up cards (or the question boxes). If they have neither, the amount is sent straight away as a top-up request. When you accept a Top-up card, the amount box is pre-filled with what they asked for.
+- Everything you type in a customer's cards is for **that customer only**. Other customers never see it.
+
+## Uploads on the Withdrawal screen
+Customers can attach a photo (JPG/PNG) or a PDF (up to 700 KB each, 10 files) on the Withdraw screen whenever Withdrawal is ON for them (the boxes, or a Withdrawal card). You see every file in the admin **Attachments** tab, and a withdraw request in **Requests** says how many files that customer uploaded.
+
+**Extra message on Withdraw cards:** in Manage → Cards → Withdraw 1 / Withdraw 2 there is an "Extra message" box. What you write shows to that customer just above the upload (photo / PDF) box. Leave it empty and nothing shows.

@@ -38,6 +38,18 @@ jsonwebtoken, bcryptjs, nodemailer, better-sqlite3. On Node 22 you can stand in 
 * UI: admin tabs "Requests" (red counter) and the "Locks" box in Manage (`AdminPanel.jsx`); customer Pending/Declined rows (`Dashboard.jsx` `RequestRow`).
 * Tests: 378+ backend checks. In `test.js` the old instant deposits go through the `deposit()` helper (request then approve).
 
+## Latest request (done): amount first
+* `POST /withdraw/amount` (balance rule), `POST /screens/:slot/ok` now REQUIRES `amount` (stored as `screen_requests.asked_cents`; withdraw > balance is refused, top-up must fit the limit), `POST /topup/answers` accepts `amount`.
+* `Dashboard.jsx`: `AmountStep` + `AmountSummary`; `AddMoney` and `WithdrawView` ask the amount first, then show the customer's cards/boxes/questions.
+* `AdminPanel.jsx`: card requests show "Wants to withdraw/top up $X" and pre-fill the accept amount.
+* Per-customer cards live in `backend/screens.js` (added by an earlier session; tests prove one customer never sees another's).
+* Sandbox build helper (not part of the project): bundle with esbuild; the logo is a PNG so use `--loader:.png=dataurl`.
+
+## Latest request (done): "Withdrawal" heading + uploads on the card screen
+* Customers see the heading **Withdrawal** on withdraw cards (`cardTitle()` in `Dashboard.jsx`; old "Withdraw 1/2" titles are shown as "Withdrawal"). The admin still sees Withdraw 1 / Withdraw 2 to tell the slots apart.
+* The Withdraw screen (cards mode) now has the small photo/PDF upload (`Attach`). `POST /withdrawal/files` is allowed when the global boxes are ON **or** the customer has a Withdrawal card ON.
+* Admin: files are in the **Attachments** tab; withdraw requests in **Requests** say "Uploaded N files · See them".
+
 ## Fixed in the last session
 * Forgot-password code now shows on screen in test mode (`OTP_ON_SCREEN=true`); unknown emails get a decoy so nothing leaks.
 * Admin limit panel lost its "Saved" message right after saving (it re-rendered). Fixed in `AdminPanel.jsx` `LimitControl`.

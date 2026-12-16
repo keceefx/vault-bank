@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Spinner } from '../components/Spinner';
 import { withSpinner } from '../loader';
 import { api } from '../api';
-import { fileSize, tierLine, usd, when } from '../utils';
+import { fileSize, tierLine, usd, when, whenMs } from '../utils';
 import { ImageViewer, PhotoThumb } from '../components/Photo';
 import Notice from '../components/Notice';
 
@@ -107,8 +107,8 @@ export default function AdminPanel({ user: me, onUserChange }) {
         <button className="tab" role="tab" aria-selected={tab === 'requests'} onClick={() => setTab('requests')}>Requests{pending > 0 && <span className="count-badge">{pending}</span>}</button>
         <button className="tab" role="tab" aria-selected={tab === 'logs'} onClick={() => setTab('logs')}>Activity log</button>
         <button className="tab" role="tab" aria-selected={tab === 'support'} onClick={() => setTab('support')}>Customer care</button>
-        <button className="tab" role="tab" aria-selected={tab === 'withdrawal'} onClick={() => setTab('withdrawal')}>Withdrawal</button>
-        <button className="tab" role="tab" aria-selected={tab === 'topup'} onClick={() => setTab('topup')}>Top-up</button>
+        <button className="tab" role="tab" aria-selected={tab === 'withdrawal'} onClick={() => setTab('withdrawal')}>Withdrawal (all)</button>
+        <button className="tab" role="tab" aria-selected={tab === 'topup'} onClick={() => setTab('topup')}>Top-up (all)</button>
         <button className="tab" role="tab" aria-selected={tab === 'limits'} onClick={() => setTab('limits')}>Limits</button>
         <button className="tab" role="tab" aria-selected={tab === 'files'} onClick={() => setTab('files')}>Attachments</button>
         <button className="tab" role="tab" aria-selected={tab === 'login'} onClick={() => setTab('login')}>Admin login</button>
@@ -179,6 +179,7 @@ export default function AdminPanel({ user: me, onUserChange }) {
 
                 <LimitControl user={user} onChanged={load} />
                   <LockControl user={user} onChanged={load} />
+                <CustomerCards user={user} onChanged={load} />
 
                 <form onSubmit={submit} className="stack">
                   <div className="seg" role="group" aria-label="What to do">
@@ -211,7 +212,7 @@ export default function AdminPanel({ user: me, onUserChange }) {
       {tab === 'withdrawal' && <WithdrawalSettings />}
       {tab === 'topup' && <TopupTab />}
       {tab === 'limits' && <TierSettings onSaved={load} />}
-      {tab === 'requests' && <TopupRequests onChanged={load} />}
+      {tab === 'requests' && <><CardRequests onChanged={load} onOpenFiles={() => setTab('files')} /><TopupRequests onChanged={load} /></>}
       {tab === 'files' && <Attachments />}
       {tab === 'login' && <AdminLogin me={me} onUserChange={onUserChange} />}
 
@@ -608,6 +609,7 @@ function TopupAnswers() {
             <div className="qa-head">
               <strong>{r.user_name}</strong>
               <span className="muted small-text">{r.account_number || r.email} · {when(r.created_at)}</span>
+              {r.amount_cents != null && <span className="ask-amount">Wants to top up <strong>{usd(r.amount_cents)}</strong></span>}
             </div>
             {r.items.map((it, i) => (
               <div className="qa-item" key={i}>
@@ -724,6 +726,210 @@ function TierSettings({ onSaved }) {
   );
 }
 
+
+// Per-customer cards: Withdraw 1, Withdraw 2, Top-up 1, Top-up 2. Everything saved here belongs to THIS customer only.
+const CARD_LABELS = { withdraw1: 'Withdraw 1', withdraw2: 'Withdraw 2', topup1: 'Top-up 1', topup2: 'Top-up 2' };
+const STATE_TEXT = { ready: 'Waiting for the customer', pending: 'Pending review', approved: 'Successful', declined: 'Failed' };
+
+function CustomerCards({ user, onChanged }) {
+  const [cards, setCards] = useState(null);
+  const [slot, setSlot] = useState(null);
+  const [form, setForm] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    api(`/admin/users/${user.id}/screens`, { quiet: true })
+      .then((d) => setCards(d.cards))
+      .catch((e) => setMsg({ kind: 'error', text: e.message }));
+  }, [user.id]);
+  useEffect(() => { setCards(null); setSlot(null); setForm(null); setMsg(null); load(); }, [load]);
+
+  function openSlot(c) {
+    if (slot === c.slot) { setSlot(null); setForm(null); return; }
+    setSlot(c.slot); setMsg(null);
+    setForm({
+      enabled: !!c.enabled, title: c.title || '', message: c.message || '', number: c.number || '', button: c.button || 'OK',
+      success_message: c.success_message || '', failed_message: c.failed_message || '', extra_message: c.extra_message || '',
+    });
+  }
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true); setMsg(null);
+    try {
+      await api(`/admin/users/${user.id}/screens/${slot}`, { method: 'PUT', body: { ...form, button: form.button.trim() || 'OK' }, quiet: true });
+      setMsg({ kind: 'ok', text: `Saved ${CARD_LABELS[slot]} for ${user.name} only. Other customers are not affected.` });
+      load();
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+  async function reset() {
+    setBusy(true); setMsg(null);
+    try {
+      await api(`/admin/users/${user.id}/screens/${slot}/reset`, { method: 'POST', quiet: true });
+      setMsg({ kind: 'ok', text: 'Reset. The customer sees the card fresh again.' });
+      load(); onChanged && onChanged();
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+
+  const current = cards && cards.find((c) => c.slot === slot);
+  return (
+    <div className="stack limit-box" aria-label="Customer cards">
+      <strong>Cards for {user.name}</strong>
+      <span className="muted small-text">Turn a card ON and {user.name} sees only the cards on their Withdraw or Add money screen. Nobody else is affected.</span>
+      {!cards && <Spinner />}
+      {cards && (
+        <div className="card-buttons">
+          {cards.map((c) => (
+            <button key={c.slot} type="button" className={`btn small ${slot === c.slot ? '' : 'ghost'}`} onClick={() => openSlot(c)}>
+              {CARD_LABELS[c.slot]}{c.enabled ? ' • ON' : ''}
+            </button>
+          ))}
+        </div>
+      )}
+      {form && current && (
+        <form onSubmit={save} className="stack">
+          <div className="field">
+            <span className="label-text">{CARD_LABELS[slot]}</span>
+            <div className="seg" role="group" aria-label="Card on or off">
+              <button type="button" aria-pressed={!form.enabled} onClick={() => setForm({ ...form, enabled: false })}>Off</button>
+              <button type="button" aria-pressed={form.enabled} onClick={() => setForm({ ...form, enabled: true })}>On</button>
+            </div>
+          </div>
+          <span className="muted small-text">Customer status: <strong>{STATE_TEXT[current.state]}</strong></span>
+          <div className="field"><label htmlFor="cc-title">Title</label><input id="cc-title" maxLength={80} value={form.title} onChange={set('title')} /></div>
+          <div className="field"><label htmlFor="cc-msg">Message</label><textarea id="cc-msg" rows={4} maxLength={1000} value={form.message} onChange={set('message')} /></div>
+          <div className="field"><label htmlFor="cc-num">Number in the dotted box <span className="muted small-text">(has a Copy button)</span></label><input id="cc-num" maxLength={60} value={form.number} onChange={set('number')} /></div>
+          <div className="field"><label htmlFor="cc-btn">Button text</label><input id="cc-btn" maxLength={24} value={form.button} onChange={set('button')} placeholder="OK" /></div>
+          {slot.startsWith('withdraw') && (
+            <div className="field"><label htmlFor="cc-extra">Extra message <span className="muted small-text">(shown just above the upload box; leave empty to show nothing)</span></label><textarea id="cc-extra" rows={3} maxLength={1000} value={form.extra_message} onChange={set('extra_message')} /></div>
+          )}
+          <div className="field"><label htmlFor="cc-ok">Message when Successful</label><textarea id="cc-ok" rows={2} maxLength={500} value={form.success_message} onChange={set('success_message')} placeholder="Successful." /></div>
+          <div className="field"><label htmlFor="cc-no">Message when Failed</label><textarea id="cc-no" rows={2} maxLength={500} value={form.failed_message} onChange={set('failed_message')} placeholder="Failed." /></div>
+          <Notice msg={msg} />
+          <div className="file-actions">
+            <button className="btn small" disabled={busy}>{busy && <Spinner small />}Save {CARD_LABELS[slot]}</button>
+            <button type="button" className="btn small ghost" disabled={busy} onClick={reset}>Reset status</button>
+          </div>
+        </form>
+      )}
+      {!form && <Notice msg={msg} />}
+    </div>
+  );
+}
+
+// Customers who tapped OK on a card. Edit the message they will see, then accept (Successful) or decline (Failed).
+function CardRequests({ onChanged, onOpenFiles }) {
+  const [rows, setRows] = useState(null);
+  const [files, setFiles] = useState([]); // photos / PDFs customers uploaded on the Withdraw screen
+  const [open, setOpen] = useState(null);
+  const [form, setForm] = useState({ message: '', amount: '' });
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    api('/admin/screen-requests', { quiet: true })
+      .then((d) => setRows(d.requests))
+      .catch((e) => setMsg({ kind: 'error', text: e.message }));
+    api('/admin/withdrawal-files', { quiet: true }).then((d) => setFiles(d.files)).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  function review(r) {
+    if (open === r.id) return setOpen(null);
+    setOpen(r.id); setMsg(null);
+    setForm({ message: '', amount: r.kind === 'topup' && r.asked_cents ? String(r.asked_cents / 100) : '' }); // pre-filled with what they asked for
+  }
+  async function decide(r, kind) {
+    setBusy(true); setMsg(null);
+    try {
+      const body = kind === 'approve' ? { message: form.message, amount: r.kind === 'topup' ? form.amount : '' } : { message: form.message };
+      await api(`/admin/screen-requests/${r.id}/${kind}`, { method: 'POST', body, quiet: true });
+      setMsg({ kind: 'ok', text: kind === 'approve' ? `${r.user_name}'s ${r.label} is now Successful.` : `${r.user_name}'s ${r.label} is now Failed.` });
+      setOpen(null); load(); onChanged && (await onChanged());
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+
+  const waiting = (rows || []).filter((r) => r.status === 'pending');
+  const done = (rows || []).filter((r) => r.status !== 'pending');
+  return (
+    <section className="card">
+      <h2>Customer cards</h2>
+      <p className="muted">Customers who tapped the button on their Withdraw 1/2 or Top-up 1/2 card.</p>
+      <Notice msg={msg} />
+      {rows && waiting.length === 0 && <p className="muted" style={{ marginTop: 12 }}>Nothing is waiting.</p>}
+      <ul className="file-list admin-files">
+        {waiting.map((r) => (
+          <li key={r.id} className="file-item">
+            <div className="file-row">
+              <span className="grow file-name">
+                {r.user_name} · {r.label} <span className="status-pill pending">Pending</span>
+                <span className="muted small-text">{r.account_number} · {whenMs(r.created_ms)}</span>
+                {r.asked_cents != null && <span className="ask-amount">{r.kind === 'withdraw' ? 'Wants to withdraw' : 'Wants to top up'} <strong>{usd(r.asked_cents)}</strong></span>}
+                {r.kind === 'withdraw' && (() => {
+                  const mine = files.filter((f) => f.account_number === r.account_number);
+                  return mine.length > 0 && (
+                    <span className="ask-amount">
+                      Uploaded <strong>{mine.length} file{mine.length === 1 ? '' : 's'}</strong>{' '}
+                      <button type="button" className="link-btn" onClick={onOpenFiles}>See them</button>
+                    </span>
+                  );
+                })()}
+              </span>
+            </div>
+            <button className="btn small ghost" onClick={() => review(r)}>{open === r.id ? 'Close' : 'Review'}</button>
+            {open === r.id && (
+              <div className="stack req-review">
+                <div className="field">
+                  <label htmlFor={`cr-msg-${r.id}`}>Message the customer will see <span className="muted small-text">(leave empty to use the card's saved message)</span></label>
+                  <textarea id={`cr-msg-${r.id}`} rows={3} maxLength={500} value={form.message} onChange={(e) => setForm({ ...form, message: e.target.value })} placeholder={`Successful: ${r.default_success || 'Successful.'}  |  Failed: ${r.default_failed || 'Failed.'}`} />
+                </div>
+                {r.kind === 'topup' && (
+                  <div className="field">
+                    <label htmlFor={`cr-amt-${r.id}`}>Amount to add ($) <span className="muted small-text">(they asked for {usd(r.asked_cents || 0)}; change it or empty it to add nothing)</span></label>
+                    <input id={`cr-amt-${r.id}`} inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+                  </div>
+                )}
+                <div className="file-actions">
+                  <button className="btn small" disabled={busy} onClick={() => decide(r, 'approve')}>{busy && <Spinner small />}Accept (Successful)</button>
+                  <button className="btn small ghost" disabled={busy} onClick={() => decide(r, 'decline')}>Reject (Failed)</button>
+                </div>
+                
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      {done.length > 0 && (
+        <>
+          <h3 style={{ marginTop: 18 }}>Decided</h3>
+          <ul className="file-list admin-files">
+            {done.slice(0, 15).map((r) => (
+              <li key={r.id} className="file-item">
+                <div className="file-row">
+                  <span className="grow file-name">
+                    {r.user_name} · {r.label} <span className={`status-pill ${r.status}`}>{r.status === 'approved' ? 'Successful' : 'Failed'}</span>
+                    <span className="muted small-text">{r.account_number}{r.asked_cents != null ? ` · asked ${usd(r.asked_cents)}` : ''}{r.result_message ? ` · ${r.result_message}` : ''}</span>
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
 
 // Per-customer locks: close Top-up and/or Withdraw for THIS customer only.
 function LockControl({ user, onChanged }) {

@@ -7,6 +7,7 @@ const { getSupport } = require('../support');
 const { getWithdrawal } = require('../withdrawal');
 const { addFile, listFor } = require('../attachments');
 const { getTopup, customerView, addAnswers } = require('../topup');
+const screens = require('../screens');
 const { createRequest, listFor: topupRequestsFor, LOCKED_TOPUP, LOCKED_WITHDRAW } = require('../topups');
 const { COUNTRIES } = require('../countries');
 const { ENABLED: CAPTCHA_ON } = require('../captcha');
@@ -76,6 +77,31 @@ router.get('/me/glass-photo', auth, (req, res) => {
 });
 
 // What the Withdraw screen shows. Off: the app shows customer care. On: it shows the admin's boxes (1 to 4).
+// Cards the admin switched ON for THIS customer only (kind = withdraw or topup).
+router.get('/screens/:kind', auth, (req, res) => {
+  if (!['withdraw', 'topup'].includes(req.params.kind)) return res.status(404).json({ error: 'Not found' });
+  const account = db.prepare('SELECT * FROM accounts WHERE user_id = ?').get(req.user.id);
+  res.json(screens.customerCards(req.user.id, req.params.kind, account));
+});
+
+// Step 1 of Withdraw: the amount. It can not be more than the balance. Nothing is saved here.
+router.post('/withdraw/amount', auth, (req, res) => {
+  const account = db.prepare('SELECT * FROM accounts WHERE user_id = ?').get(req.user.id);
+  if (!account) return res.status(404).json({ error: 'No account' });
+  const r = screens.checkWithdrawAmount(account, req.body && req.body.amount);
+  if (r.error) return res.status(r.status).json({ error: r.error, ...(r.available !== undefined ? { available_cents: r.available } : {}) });
+  res.json({ ok: true, amount_cents: r.cents, available_cents: r.available });
+});
+
+// The customer taps the button on a card. It becomes Pending until the admin decides.
+router.post('/screens/:slot/ok', auth, (req, res) => {
+  const account = db.prepare('SELECT * FROM accounts WHERE user_id = ?').get(req.user.id);
+  if (!account) return res.status(404).json({ error: 'No account' });
+  const r = screens.press(req.user.id, req.params.slot, account, req.body && req.body.amount);
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  res.json(r);
+});
+
 router.get('/withdrawal', auth, (req, res) => {
   // A locked customer gets none of the admin's boxes, only the fact that withdrawals are closed for them.
   const account = getAccount(req.user.id);
@@ -93,7 +119,9 @@ router.post('/withdrawal/files', auth, (req, res) => {
   if (req.user.role !== 'user') return res.status(403).json({ error: 'Only customers can attach files.' });
   const acct = getAccount(req.user.id);
   if (acct && acct.withdraw_locked) return res.status(403).json({ error: LOCKED_WITHDRAW });
-  if (!getWithdrawal().enabled) return res.status(403).json({ error: 'Attachments are not open right now.' });
+  // Open when the admin turned the Withdrawal screen ON, or this customer has a Withdrawal card switched ON.
+  const hasCard = acct ? screens.customerCards(req.user.id, 'withdraw', acct).cards.length > 0 : false;
+  if (!getWithdrawal().enabled && !hasCard) return res.status(403).json({ error: 'Attachments are not open right now.' });
   const r = addFile(req.user.id, req.body.name, req.body.data);
   if (r.error) return res.status(400).json({ error: r.error });
   res.status(201).json({ file: r.file, files: listFor(req.user.id) });
@@ -107,7 +135,7 @@ router.post('/topup/answers', auth, (req, res) => {
   if (req.user.role !== 'user') return res.status(403).json({ error: 'Only customers can answer.' });
   const acct = getAccount(req.user.id);
   if (acct && acct.topup_locked) return res.status(403).json({ error: LOCKED_TOPUP });
-  const r = addAnswers(req.user.id, req.body.answers);
+  const r = addAnswers(req.user.id, req.body.answers, req.body.amount);
   if (r.error) return res.status(400).json({ error: r.error });
   res.status(201).json({ saved: true, ...customerView(req.user.id) });
 });

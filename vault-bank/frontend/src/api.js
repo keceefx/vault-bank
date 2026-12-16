@@ -2,7 +2,7 @@ import { startLoading, stopLoading } from './loader';
 
 // Every call to the backend goes through here.
 // While a call runs, the spinner screen shows (pass `quiet: true` for small background calls).
-const API = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+const API = (import.meta.env.VITE_API_URL || 'https://nuvpay-finance.onrender.com').replace(/\/+$/, '');
 
 let onUnauthorized = () => {};
 export const setUnauthorizedHandler = (fn) => {

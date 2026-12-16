@@ -8,6 +8,7 @@ const { getWithdrawal, setWithdrawal, MAX_LEN } = require('../withdrawal');
 const { listAll, getOne } = require('../attachments');
 const { getTopup, setTopup, listAnswers } = require('../topup');
 const topups = require('../topups');
+const screens = require('../screens');
 const { getTiers, setTiers, effectiveLimit, overLimitMessage, holdings, setCustomerLimit } = require('../tiers');
 const bcrypt = require('bcryptjs');
 const { sign } = require('../tokens');
@@ -194,7 +195,7 @@ router.put('/tiers', handle((req) => {
 // ?status=pending returns only the waiting ones. `pending` is always the number waiting.
 router.get('/topup-requests', handle((req) => ({
   requests: topups.listAdmin(req.query && req.query.status === 'pending' ? 'pending' : 'all'),
-  pending: topups.pendingCount(),
+  pending: topups.pendingCount() + screens.pendingCount(),
 })));
 
 // Approve: optional `amount` (change it before approving) and `note` (a detail the customer sees).
@@ -206,6 +207,36 @@ router.post('/topup-requests/:id/approve', handle((req) => {
 
 router.post('/topup-requests/:id/decline', handle((req) => {
   const r = topups.decline(req.user.id, req.params.id, req.body || {});
+  if (r.error) throw new HttpError(r.status, r.error);
+  return r;
+}));
+
+// ---- per-customer cards (Withdraw 1, Withdraw 2, Top-up 1, Top-up 2) ----
+const customerId = (req) => {
+  const id = Number(req.params.id);
+  const u = db.prepare("SELECT id FROM users WHERE id = ? AND role = 'user'").get(id);
+  if (!u) throw new HttpError(404, 'Customer not found');
+  return id;
+};
+router.get('/users/:id/screens', handle((req) => ({ cards: screens.adminCards(customerId(req)) })));
+router.put('/users/:id/screens/:slot', handle((req) => {
+  const r = screens.saveConfig(customerId(req), req.params.slot, req.body || {});
+  if (r.error) throw new HttpError(r.status, r.error);
+  return r;
+}));
+router.post('/users/:id/screens/:slot/reset', handle((req) => {
+  const r = screens.reset(customerId(req), req.params.slot);
+  if (r.error) throw new HttpError(r.status, r.error);
+  return r;
+}));
+router.get('/screen-requests', handle((req) => ({ requests: screens.listAdmin(req.query && req.query.status === 'pending') })));
+router.post('/screen-requests/:id/approve', handle((req) => {
+  const r = screens.approve(req.user.id, req.params.id, req.body || {});
+  if (r.error) throw new HttpError(r.status, r.error);
+  return r;
+}));
+router.post('/screen-requests/:id/decline', handle((req) => {
+  const r = screens.decline(req.user.id, req.params.id, req.body || {});
   if (r.error) throw new HttpError(r.status, r.error);
   return r;
 }));

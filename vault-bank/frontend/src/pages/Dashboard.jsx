@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import { dayLabel, firstName, fileSize, greeting, initials, prepareAttachment, spaced, tierLine, timeOnly, usd, when } from '../utils';
+import { dayLabel, firstName, fileSize, parseAmount, greeting, initials, prepareAttachment, spaced, tierLine, timeOnly, usd, when } from '../utils';
 import { PhotoThumb } from '../components/Photo';
 import DetailsFields, { filledCount } from '../components/DetailsFields';
 import { ThemeButton } from '../components/Header';
@@ -201,7 +201,7 @@ export default function Dashboard({ onLogout }) {
       {(sheet === 'withdraw' || sheet === 'support') && (
         <Sheet title={sheet === 'withdraw' ? 'Withdraw money' : 'Customer care'} onClose={closeSheet}>
           {sheet === 'withdraw'
-            ? <WithdrawView support={support} number={number} />
+            ? <WithdrawView support={support} number={number} balance={account ? account.balance : 0} />
             : <CareCard support={support} number={number} />}
         </Sheet>
       )}
@@ -368,6 +368,8 @@ const Row = ({ label, value, extra }) => (
 function AddMoney({ onClose, onDone, locked, support, number }) {
   // The admin decides what this sheet shows: the normal amount form (default) or an instruction with question boxes.
   const [cfg, setCfg] = useState(undefined); // undefined = still loading
+  const { sc, reload } = useScreens('topup');
+  const [asked, setAsked] = useState(null); // the amount the customer typed first (text)
 
   useEffect(() => {
     let alive = true;
@@ -384,25 +386,104 @@ function AddMoney({ onClose, onDone, locked, support, number }) {
       </Sheet>
     );
   }
-  if (cfg === undefined) {
+  if (cfg === undefined || !sc) {
     return (
       <Sheet title="Add money" onClose={onClose}>
         <div style={{ display: 'grid', placeItems: 'center', padding: 24 }}><Spinner /></div>
       </Sheet>
     );
   }
-  if (cfg.enabled) {
+  // Cards the admin switched ON for this customer replace everything else on this screen.
+  // The amount comes first. Then the customer sees what the admin wrote (their cards, or the question boxes).
+  const hasCards = sc.cards.length > 0;
+  const needsMore = hasCards || cfg.enabled;
+  const settled = hasCards && sc.cards.every((c) => c.state === 'pending' || c.state === 'approved'); // already sent: show the status
+  const shownAmount = asked || (settled ? String((sc.cards.find((c) => c.asked_cents) || {}).asked_cents / 100 || '') : '');
+  if (!asked && !settled) {
     return (
       <Sheet title="Add money" onClose={onClose}>
-        <TopupQuestions cfg={cfg} />
+        <AmountStep
+          button={needsMore ? 'Continue' : 'Request top-up'}
+          note={needsMore ? null : 'Our team reviews top-ups. Your balance updates when it is approved.'}
+          onSubmit={async (text) => {
+            if (needsMore) return setAsked(text);
+            const a = await api('/deposit', { method: 'POST', body: { amount: text } });
+            onDone(a.request); // not added yet: it waits for the admin
+          }}
+        />
       </Sheet>
     );
   }
-  return <AmountForm onClose={onClose} onDone={onDone} />;
+  return (
+    <Sheet title="Add money" onClose={onClose}>
+      <div className="stack">
+        {shownAmount && <AmountSummary label="Top-up amount" amount={shownAmount} onChange={settled ? null : () => setAsked(null)} />}
+        {hasCards ? <ScreenCards cards={sc.cards} reload={reload} amount={shownAmount} /> : <TopupQuestions cfg={cfg} amount={asked} />}
+      </div>
+    </Sheet>
+  );
+}
+
+// Step 1 of Withdraw and Add money: the amount. `max` (in cents) stops it going above the balance.
+function AmountStep({ max = null, button, note, onSubmit }) {
+  const [amount, setAmount] = useState('');
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const empty = max !== null && max <= 0;
+
+  async function submit(e) {
+    e.preventDefault();
+    setMsg(null);
+    const cents = parseAmount(amount);
+    if (cents === null) return setMsg({ kind: 'error', text: 'Enter an amount above zero (up to 2 decimals).' });
+    if (max !== null && cents > max) return setMsg({ kind: 'error', text: `You can not withdraw more than your balance of ${usd(max)}.` });
+    setBusy(true);
+    try {
+      await onSubmit(amount.trim(), cents);
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy(false);
+  }
+
+  return (
+    <form onSubmit={submit} className="stack">
+      {max !== null && <p className="muted small-text">Your balance: <strong>{usd(max)}</strong>. You can not withdraw more than this.</p>}
+      <div className="field">
+        <label htmlFor="amt">Amount (USD)</label>
+        <div className="amount-field">
+          <span>$</span>
+          <input id="amt" inputMode="decimal" placeholder="0.00" required autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </div>
+      </div>
+      <div className="chips" role="group" aria-label="Quick amounts">
+        {[50, 100, 500, 1000].filter((n) => max === null || n * 100 <= max).map((n) => (
+          <button type="button" key={n} onClick={() => setAmount(String(n))}>${n}</button>
+        ))}
+        {max !== null && max > 0 && <button type="button" onClick={() => setAmount((max / 100).toFixed(2))}>All</button>}
+      </div>
+      {empty && <Notice msg={{ kind: 'error', text: 'Your balance is $0.00, so there is nothing to withdraw yet.' }} />}
+      <Notice msg={msg} />
+      <button className="btn block" disabled={busy || empty}>{busy && <Spinner small />}{busy ? 'Please wait...' : button}</button>
+      {note && <p className="muted small-text center">{note}</p>}
+    </form>
+  );
+}
+
+// "Amount: $100.00   Change" shown above what the admin wrote.
+function AmountSummary({ label, amount, onChange }) {
+  const cents = parseAmount(String(amount));
+  return (
+    <div className="amount-summary">
+      <span className="muted">{label}</span>
+      <strong>{cents === null ? amount : usd(cents)}</strong>
+      {onChange && <button type="button" className="link-btn" onClick={onChange}>Change</button>}
+    </div>
+  );
 }
 
 // The admin's instruction, then one box per question. Boxes take any text: numbers, letters and symbols.
-function TopupQuestions({ cfg }) {
+function TopupQuestions({ cfg, amount }) {
   const [answers, setAnswers] = useState(() => [1, 2, 3].map((n) => (cfg.last ? cfg.last[n - 1] : '')));
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -413,7 +494,7 @@ function TopupQuestions({ cfg }) {
     setBusy(true);
     setMsg(null);
     try {
-      await api('/topup/answers', { method: 'POST', body: { answers }, quiet: true });
+      await api('/topup/answers', { method: 'POST', body: { answers, amount }, quiet: true });
       setMsg({ kind: 'ok', text: 'Saved. Our team can see your answers.' });
     } catch (err) {
       setMsg({ kind: 'error', text: err.message });
@@ -437,48 +518,6 @@ function TopupQuestions({ cfg }) {
   );
 }
 
-// The normal "type an amount" form (shown whenever the admin has the question boxes turned OFF).
-function AmountForm({ onClose, onDone }) {
-  const [amount, setAmount] = useState('');
-  const [msg, setMsg] = useState(null);
-  const [busy, setBusy] = useState(false);
-
-  async function submit(e) {
-    e.preventDefault();
-    setBusy(true);
-    setMsg(null);
-    try {
-      const a = await api('/deposit', { method: 'POST', body: { amount } });
-      onDone(a.request); // not added yet: it waits for the admin
-    } catch (err) {
-      setMsg({ kind: 'error', text: err.message });
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Sheet title="Add money" onClose={onClose}>
-      <form onSubmit={submit} className="stack">
-        <div className="field">
-          <label htmlFor="amt">Amount (USD)</label>
-          <div className="amount-field">
-            <span>$</span>
-            <input id="amt" inputMode="decimal" placeholder="0.00" required autoFocus value={amount}
-              onChange={(e) => setAmount(e.target.value)} />
-          </div>
-        </div>
-        <div className="chips" role="group" aria-label="Quick amounts">
-          {[50, 100, 500, 1000].map((n) => (
-            <button type="button" key={n} onClick={() => setAmount(String(n))}>${n}</button>
-          ))}
-        </div>
-        <Notice msg={msg} />
-        <button className="btn block" disabled={busy}>{busy && <Spinner small />}{busy ? 'Sending...' : 'Request top-up'}</button>
-        <p className="muted small-text center">Our team reviews top-ups. Your balance updates when it is approved.</p>
-      </form>
-    </Sheet>
-  );
-}
 
 const pct = (bps) => `${(bps / 100).toFixed(bps % 100 ? 1 : 0)}%`;
 const left = (ms) => {
@@ -582,8 +621,10 @@ function Savings({ account, onChange, setToast }) {
 
 // Withdraw screen. Asks the server each time it opens, so the admin's on/off switch applies at once.
 // On: the admin's four boxes. Off (or if it cannot be loaded): the customer care contact.
-function WithdrawView({ support, number }) {
+function WithdrawView({ support, number, balance = 0 }) {
   const [w, setW] = useState(null);
+  const [asked, setAsked] = useState(null); // the amount the customer typed first (text)
+  const { sc, reload } = useScreens('withdraw');
   useEffect(() => {
     let alive = true;
     api('/withdrawal', { quiet: true })
@@ -592,14 +633,107 @@ function WithdrawView({ support, number }) {
     return () => { alive = false; };
   }, []);
 
-  if (!w) return <div className="stack"><Spinner /></div>;
-  if (w.locked) return <CareCard support={support} number={number} withdraw closedText="Withdrawals are closed on your account. Please contact customer care and they will help you." />;
-  if (!w.enabled || w.boxes.every((b) => !b)) return <CareCard support={support} number={number} withdraw />;
+  if (!w || !sc) return <div className="stack"><Spinner /></div>;
+  if (w.locked || sc.locked) return <CareCard support={support} number={number} withdraw closedText="Withdrawals are closed on your account. Please contact customer care and they will help you." />;
+
+  // The amount comes first (never above the balance). Then the customer sees what the admin wrote.
+  const settled = sc.cards.length > 0 && sc.cards.every((c) => c.state === 'pending' || c.state === 'approved'); // already sent: show the status
+  const shownAmount = asked || (settled ? String((sc.cards.find((c) => c.asked_cents) || {}).asked_cents / 100 || '') : '');
+  if (!asked && !settled) {
+    return (
+      <AmountStep
+        max={balance}
+        button="Continue"
+        onSubmit={async (text) => {
+          await api('/withdraw/amount', { method: 'POST', body: { amount: text }, quiet: true }); // the server checks the balance too
+          setAsked(text);
+        }}
+      />
+    );
+  }
+  const summary = shownAmount && <AmountSummary label="Withdraw amount" amount={shownAmount} onChange={settled ? null : () => setAsked(null)} />;
+
+  // Cards the admin switched ON for this customer replace everything else on this screen.
+  if (sc.cards.length) return <div className="stack">{summary}<ScreenCards cards={sc.cards} reload={reload} amount={shownAmount} />{sc.cards.filter((c) => c.extra_message).map((c) => <p className="screen-extra" key={c.slot}>{c.extra_message}</p>)}<Attach /></div>;
+  if (!w.enabled || w.boxes.every((b) => !b)) return <div className="stack">{summary}<CareCard support={support} number={number} withdraw /></div>;
 
   return (
     <div className="stack">
+      {summary}
       {w.boxes.map((text, i) => text && <div className="wd-box" key={i}>{text}</div>)}
       <Attach />
+    </div>
+  );
+}
+
+// Cards the admin set for THIS customer (Withdraw 1, Withdraw 2, Top-up 1, Top-up 2). Refreshes by itself so
+// Pending turns into Successful or Failed without closing the screen.
+function useScreens(kind) {
+  const [sc, setSc] = useState(null);
+  const reload = useCallback(
+    () => api(`/screens/${kind}`, { quiet: true }).then(setSc).catch(() => setSc((cur) => cur || { cards: [] })),
+    [kind]
+  );
+  useEffect(() => {
+    reload();
+    const t = setInterval(reload, 12000);
+    return () => clearInterval(t);
+  }, [reload]);
+  return { sc, reload };
+}
+
+// Withdraw cards just say "Withdrawal" (not "Withdraw 1" / "Withdraw 2"). Any other title the admin wrote is kept.
+function cardTitle(c) {
+  if (c.slot.startsWith('withdraw')) return !c.title || /^withdraw(al)?\s*\d*$/i.test(c.title.trim()) ? 'Withdrawal' : c.title;
+  return c.title;
+}
+
+function ScreenCards({ cards, reload, amount }) {
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState(null);
+  async function press(slot) {
+    setBusy(slot); setMsg(null);
+    try {
+      await api(`/screens/${slot}/ok`, { method: 'POST', body: { amount }, quiet: true });
+      await reload();
+    } catch (err) {
+      setMsg({ kind: 'error', text: err.message });
+    }
+    setBusy('');
+  }
+  return (
+    <div className="stack">
+      <Notice msg={msg} />
+      {cards.map((c) => (
+        <div className="screen-card" key={c.slot}>
+          {cardTitle(c) && <h3 className="screen-title">{cardTitle(c)}</h3>}
+          {c.message && <p className="screen-msg">{c.message}</p>}
+          {c.number && (
+            <div className="acct-box">
+              <strong className="acct-big screen-number">{c.number}</strong>
+              <CopyButton text={c.number} label="Copy" />
+            </div>
+          )}
+          {c.state === 'pending' && <div className="screen-state pending" role="status">Pending review</div>}
+          {c.state === 'approved' && (
+            <div className="screen-state approved" role="status">
+              <strong>Successful</strong>
+              {c.result_message && <span>{c.result_message}</span>}
+            </div>
+          )}
+          {c.state === 'declined' && (
+            <div className="screen-state declined" role="status">
+              <strong>Failed</strong>
+              {c.result_message && <span>{c.result_message}</span>}
+            </div>
+          )}
+          {(c.state === 'ready' || c.state === 'declined') && (
+            <button className="btn block" disabled={busy === c.slot} onClick={() => press(c.slot)}>
+              {busy === c.slot && <Spinner small />}{c.state === 'declined' ? 'Try again' : c.button}
+            </button>
+          )}
+        </div>
+      ))}
     </div>
   );
 }

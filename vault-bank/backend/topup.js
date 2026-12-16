@@ -6,6 +6,7 @@
 // Customers type their answers (letters, numbers and symbols are all fine) and press Save.
 // Each save is stored together with the questions as they were, so the admin always sees what was asked.
 const { db } = require('./db');
+const { toCents, AMOUNT_ERROR } = require('./money');
 
 const MAX_INSTRUCTION = 1000;
 const MAX_QUESTION = 200;
@@ -27,6 +28,11 @@ db.exec(`
   CREATE TRIGGER IF NOT EXISTS topup_answers_no_delete BEFORE DELETE ON topup_answers
     BEGIN SELECT RAISE(ABORT, 'topup_answers is append-only'); END;
 `);
+
+// The amount the customer typed before the questions appeared (older databases get the column here).
+if (!db.prepare('PRAGMA table_info(topup_answers)').all().some((c) => c.name === 'amount_cents')) {
+  db.exec('ALTER TABLE topup_answers ADD COLUMN amount_cents INTEGER');
+}
 
 // Plain text only, no hidden control characters. Symbols, emoji and numbers are all allowed.
 const CONTROL = /[\u0000-\u001f\u007f]/;
@@ -83,9 +89,14 @@ function customerView(userId) {
 }
 
 // `answers` is an array of 3 strings (slot 1, 2, 3). Every box that has a question must be answered.
-function addAnswers(userId, answers) {
+function addAnswers(userId, answers, amount) {
   const t = getTopup();
   if (!t.enabled) return { error: 'This is not open right now.' };
+  let cents = null;
+  if (amount !== undefined && amount !== null && String(amount).trim() !== '') {
+    cents = toCents(amount);
+    if (cents === null) return { error: AMOUNT_ERROR };
+  }
   if (!Array.isArray(answers) || answers.length !== 3) return { error: 'Send three answers.' };
   const out = [];
   for (let i = 0; i < 3; i++) {
@@ -98,15 +109,15 @@ function addAnswers(userId, answers) {
   if (!t.questions.some(Boolean)) return { error: 'There is nothing to answer.' };
   const n = db.prepare('SELECT COUNT(*) AS n FROM topup_answers WHERE user_id = ?').get(userId).n;
   if (n >= MAX_SAVES) return { error: `You can save up to ${MAX_SAVES} times.` };
-  db.prepare('INSERT INTO topup_answers (user_id, q1, q2, q3, a1, a2, a3) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, ...t.questions, ...out);
+  db.prepare('INSERT INTO topup_answers (user_id, q1, q2, q3, a1, a2, a3, amount_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(userId, ...t.questions, ...out, cents);
   return { ok: true };
 }
 
 const listAnswers = () =>
   db
     .prepare(
-      `SELECT t.id, t.q1, t.q2, t.q3, t.a1, t.a2, t.a3, t.created_at, u.name AS user_name, u.email, a.account_number
+      `SELECT t.id, t.q1, t.q2, t.q3, t.a1, t.a2, t.a3, t.amount_cents, t.created_at, u.name AS user_name, u.email, a.account_number
          FROM topup_answers t
          JOIN users u ON u.id = t.user_id
          LEFT JOIN accounts a ON a.user_id = t.user_id
@@ -114,7 +125,7 @@ const listAnswers = () =>
     )
     .all()
     .map((r) => ({
-      id: r.id, user_name: r.user_name, email: r.email, account_number: r.account_number, created_at: r.created_at,
+      id: r.id, user_name: r.user_name, email: r.email, account_number: r.account_number, created_at: r.created_at, amount_cents: r.amount_cents,
       items: [[r.q1, r.a1], [r.q2, r.a2], [r.q3, r.a3]].filter(([q, a]) => q || a).map(([question, answer]) => ({ question, answer })),
     }));
 

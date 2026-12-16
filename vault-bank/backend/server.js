@@ -6,7 +6,12 @@ const cors = require('cors');
 
 const app = express();
 
-app.use(cors({ origin: (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',') }));
+// CLIENT_ORIGIN can hold several web addresses separated by commas. Spaces and a trailing "/" are ignored.
+const origins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173,https://nuvpay-finance.vercel.app')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+app.use(cors({ origin: origins }));
 app.use(express.json({ limit: '1200kb' }));
 app.use((req, res, next) => {
   req.body = req.body || {}; // Express 5 leaves body undefined when none is sent

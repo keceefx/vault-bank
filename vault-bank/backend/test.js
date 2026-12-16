@@ -884,6 +884,230 @@ async function main() {
     check('unlocked: top-up works again', r.status === 201, r.data);
     await call(`/admin/topup-requests/${r.data.request.id}/decline`, { method: 'POST', token: admin, body: {} });
 
+    console.log('Per-customer cards (Withdraw 1/2, Top-up 1/2)');
+    const putCard = (id, slot, body, token = admin) => call(`/admin/users/${id}/screens/${slot}`, { method: 'PUT', token, body });
+    const card = { enabled: true, title: 'Withdraw 1', message: 'Send it to this account.', number: '0123 456 789', button: '', success_message: 'Done. It is successful.', failed_message: 'It failed. Try again.' };
+    r = await putCard(aRow.id, 'withdraw1', card, alice);
+    check('a customer cannot edit cards', r.status === 403, r.status);
+    r = await putCard(aRow.id, 'withdraw9', card);
+    check('unknown card -> 404', r.status === 404, r.status);
+    r = await putCard(aRow.id, 'withdraw1', { ...card, title: 'x'.repeat(200) });
+    check('too long title rejected', r.status === 400, r.data);
+    r = await putCard(aRow.id, 'withdraw1', { ...card, message: 'bad\u0000text' });
+    check('hidden control characters rejected', r.status === 400, r.data);
+    r = await call('/screens/withdraw', { token: alice });
+    check('nothing is ON yet: Alice sees no cards', r.status === 200 && r.data.cards.length === 0, r.data);
+
+    r = await putCard(aRow.id, 'withdraw1', card);
+    check('admin turns Withdraw 1 ON for Alice', r.status === 200 && r.data.enabled === true && r.data.number === '0123 456 789', r.data);
+    r = await call('/screens/withdraw', { token: alice });
+    check('Alice sees her card (number, message, default OK button, ready)', r.data.cards.length === 1 && r.data.cards[0].number === '0123 456 789' && r.data.cards[0].button === 'OK' && r.data.cards[0].state === 'ready', r.data);
+    r = await call('/screens/withdraw', { token: alice });
+    check('extra message is empty by default', r.data.cards[0].extra_message === '', r.data);
+    r = await putCard(aRow.id, 'withdraw1', { ...card, extra_message: 'Upload your receipt below.' });
+    check('admin saves an extra message', r.status === 200 && r.data.extra_message === 'Upload your receipt below.', r.data);
+    r = await call('/screens/withdraw', { token: alice });
+    check('Alice sees the extra message', r.data.cards[0].extra_message === 'Upload your receipt below.', r.data);
+    r = await call('/screens/withdraw', { token: D.token });
+    check("Dave never sees Alice's extra message", !JSON.stringify(r.data).includes('receipt'), r.data);
+    r = await putCard(aRow.id, 'withdraw1', { ...card, extra_message: '' });
+    check('empty again -> hidden', r.status === 200 && r.data.extra_message === '', r.data);
+    r = await call('/screens/withdraw', { token: D.token });
+    check('Dave sees NOTHING: cards are per customer', r.status === 200 && r.data.cards.length === 0, r.data);
+    r = await call('/screens/topup', { token: alice });
+    check('a Withdraw card does not appear on Top-up', r.data.cards.length === 0, r.data);
+    r = await call('/screens/withdraw1/ok', { method: 'POST', token: D.token, body: { amount: '1' } });
+    check('Dave cannot press a card that is not ON for him', r.status === 404, r.data);
+
+    r = await call('/screens/withdraw1/ok', { method: 'POST', token: alice, body: { amount: '1' } });
+    check('Alice presses OK -> pending', r.status === 200 && r.data.state === 'pending', r.data);
+    r = await call('/screens/withdraw1/ok', { method: 'POST', token: alice, body: { amount: '1' } });
+    check('pressing again while pending -> 409', r.status === 409, r.data);
+    r = await call('/screens/withdraw', { token: alice });
+    check('Alice\'s card shows pending', r.data.cards[0].state === 'pending', r.data);
+    r = await call('/admin/screen-requests?status=pending', { token: admin });
+    check('admin sees the pending request with the right label and number', r.data.requests.length === 1 && r.data.requests[0].label === 'Withdraw 1' && r.data.requests[0].number === '0123 456 789', r.data);
+    const rq1 = r.data.requests[0];
+    r = await call('/admin/topup-requests?status=pending', { token: admin });
+    check('the Requests badge counts card requests', r.data.pending >= 1, r.data);
+    r = await call(`/admin/screen-requests/${rq1.id}/decline`, { method: 'POST', token: alice, body: {} });
+    check('a customer cannot decline', r.status === 403, r.status);
+    r = await call(`/admin/screen-requests/${rq1.id}/decline`, { method: 'POST', token: admin, body: { message: 'Wrong details. Please check and try again.' } });
+    check('admin declines with her own message', r.status === 200, r.data);
+    r = await call('/screens/withdraw', { token: alice });
+    check('Alice sees FAILED with the admin\'s message', r.data.cards[0].state === 'declined' && r.data.cards[0].result_message === 'Wrong details. Please check and try again.', r.data);
+    r = await call(`/admin/screen-requests/${rq1.id}/approve`, { method: 'POST', token: admin, body: {} });
+    check('a decided request cannot be decided again', r.status === 409, r.data);
+
+    r = await call('/screens/withdraw1/ok', { method: 'POST', token: alice, body: { amount: '1' } });
+    check('after Failed she can press again -> pending', r.status === 200 && r.data.state === 'pending', r.data);
+    r = await call('/admin/screen-requests?status=pending', { token: admin });
+    const rq2 = r.data.requests[0];
+    check('the new request carries the card\'s default success message', rq2.default_success === 'Done. It is successful.', rq2);
+    const balBefore = await balOf(alice);
+    r = await call(`/admin/screen-requests/${rq2.id}/approve`, { method: 'POST', token: admin, body: { amount: '5' } });
+    check('a Withdraw card cannot add money', r.status === 400, r.data);
+    r = await call(`/admin/screen-requests/${rq2.id}/approve`, { method: 'POST', token: admin, body: { message: '' } });
+    check('admin accepts (empty message -> uses the card\'s default)', r.status === 200, r.data);
+    r = await call('/screens/withdraw', { token: alice });
+    check('Alice sees SUCCESSFUL with the default message', r.data.cards[0].state === 'approved' && r.data.cards[0].result_message === 'Done. It is successful.', r.data);
+    check('a Withdraw card moves no money', (await balOf(alice)) === balBefore);
+    r = await call('/screens/withdraw1/ok', { method: 'POST', token: alice, body: { amount: '1' } });
+    check('pressing after Successful -> 409', r.status === 409, r.data);
+
+    r = await call(`/admin/users/${aRow.id}/screens/withdraw1/reset`, { method: 'POST', token: admin });
+    check('admin resets the card -> ready again', r.status === 200 && r.data.state === 'ready', r.data);
+    r = await call('/screens/withdraw', { token: alice });
+    check('Alice sees it ready again', r.data.cards[0].state === 'ready', r.data);
+
+    // Two different customers, two different cards, no mixing.
+    r = await putCard(rowD.id, 'topup1', { enabled: true, title: 'Top-up 1', message: 'Pay to this account', number: '9988776655', button: 'I have paid', success_message: 'Credited.', failed_message: 'Not received.' });
+    check('admin sets Top-up 1 for Dave only', r.status === 200, r.data);
+    r = await call('/screens/topup', { token: D.token });
+    check('Dave sees his Top-up card with his own button text', r.data.cards.length === 1 && r.data.cards[0].button === 'I have paid' && r.data.cards[0].number === '9988776655', r.data);
+    r = await call('/screens/topup', { token: alice });
+    check('Alice does not see Dave\'s Top-up card', r.data.cards.length === 0, r.data);
+    r = await call('/screens/withdraw', { token: D.token });
+    check('Dave still sees no Withdraw card', r.data.cards.length === 0, r.data);
+    r = await call(`/admin/users/${aRow.id}/screens`, { token: admin });
+    check('Alice\'s editor shows 4 cards; Withdraw 1 has her text, Top-up 1 is empty',
+      r.data.cards.length === 4 && r.data.cards[0].number === '0123 456 789' && r.data.cards.find((c) => c.slot === 'topup1').number === '', r.data);
+
+    await call('/screens/topup1/ok', { method: 'POST', token: D.token, body: { amount: '1' } });
+    r = await call('/admin/screen-requests?status=pending', { token: admin });
+    const rq3 = r.data.requests.find((x) => x.slot === 'topup1');
+    const daveBefore = await balOf(D.token);
+    const logsBefore = raw.prepare('SELECT COUNT(*) AS n FROM admin_logs').get().n;
+    r = await call(`/admin/screen-requests/${rq3.id}/approve`, { method: 'POST', token: admin, body: { amount: '12.50', message: 'Added $12.50.' } });
+    check('accepting a Top-up card can add money', r.status === 200 && r.data.new_balance === daveBefore + 1250, r.data);
+    check('...and the audit log records it', raw.prepare('SELECT COUNT(*) AS n FROM admin_logs').get().n === logsBefore + 1);
+    r = await call('/screens/topup', { token: D.token });
+    check('Dave sees SUCCESSFUL with the admin\'s message', r.data.cards[0].state === 'approved' && r.data.cards[0].result_message === 'Added $12.50.', r.data);
+
+    r = await putCard(aRow.id, 'withdraw1', { ...card, enabled: false });
+    r = await call('/screens/withdraw', { token: alice });
+    check('turning a card OFF hides it', r.data.cards.length === 0, r.data);
+    r = await putCard(aRow.id, 'withdraw1', card);
+    r = await locks(aRow.id, { topup: false, withdraw: true });
+    r = await call('/screens/withdraw', { token: alice });
+    check('a locked customer gets no cards, only locked', r.data.locked === true && r.data.cards.length === 0, r.data);
+    r = await call('/screens/withdraw1/ok', { method: 'POST', token: alice, body: { amount: '1' } });
+    check('a locked customer cannot press', r.status === 403, r.data);
+    r = await locks(aRow.id, { topup: false, withdraw: false });
+    check('card requests cannot be deleted', blockedSql('DELETE FROM screen_requests'));
+
+    console.log('Amount first (Withdraw and Top-up)');
+    const wAmt = (token, amount) => call('/withdraw/amount', { method: 'POST', token, body: { amount } });
+    const balAlice = await balOf(alice);
+    r = await wAmt(undefined, '5');
+    check('the withdraw amount step needs a login', r.status === 401, r.status);
+    for (const bad of ['abc', '0', '-5', '', '1.234']) {
+      r = await wAmt(alice, bad);
+      check(`withdraw amount ${JSON.stringify(bad)} refused`, r.status === 400, r.data);
+    }
+    r = await wAmt(alice, String((balAlice + 1) / 100));
+    check('one cent above the balance is refused, and says why', r.status === 400 && /more than your balance/.test(r.data.error) && r.data.available_cents === balAlice, r.data);
+    r = await wAmt(alice, String(balAlice / 100));
+    check('exactly the whole balance is allowed', r.status === 200 && r.data.ok && r.data.amount_cents === balAlice, r.data);
+    r = await wAmt(alice, '10.5');
+    check('$10.50 is read as 1050 cents', r.status === 200 && r.data.amount_cents === 1050, r.data);
+    check('checking an amount moves no money', (await balOf(alice)) === balAlice);
+    const balDave = await balOf(D.token);
+    r = await wAmt(D.token, String((balDave + 1) / 100));
+    check('the balance rule uses THAT customer\'s own balance (Dave)', r.status === 400 && /more than your balance/.test(r.data.error) && r.data.available_cents === balDave, r.data);
+    r = await wAmt(D.token, String(balDave / 100));
+    check('...and Dave can withdraw up to his own balance', r.status === 200 && r.data.amount_cents === balDave, r.data);
+    r = await locks(aRow.id, { topup: false, withdraw: true });
+    r = await wAmt(alice, '5');
+    check('a withdraw-locked customer cannot even start', r.status === 403 && /closed on your account/.test(r.data.error), r.data);
+    await locks(aRow.id, { topup: false, withdraw: false });
+
+    // Withdraw 2 card: the amount travels with the press
+    const wCard = { enabled: true, title: 'Withdraw 2', message: 'Wait for our message.', number: '999 000', button: '', success_message: 'Paid.', failed_message: 'Failed.' };
+    await putCard(aRow.id, 'withdraw2', wCard);
+    for (const [name, body] of [['no amount', {}], ['text amount', { amount: 'abc' }], ['zero', { amount: '0' }], ['over the balance', { amount: String((balAlice + 1) / 100) }]]) {
+      r = await call('/screens/withdraw2/ok', { method: 'POST', token: alice, body });
+      check(`card press refused: ${name}`, r.status === 400, r.data);
+    }
+    check('refused presses left the card ready', (await call('/screens/withdraw', { token: alice })).data.cards.find((c) => c.slot === 'withdraw2').state === 'ready');
+    r = await call('/screens/withdraw2/ok', { method: 'POST', token: alice, body: { amount: '12.50' } });
+    check('a valid amount makes the card Pending', r.status === 200 && r.data.state === 'pending', r.data);
+    r = await call('/admin/screen-requests', { token: admin });
+    const wReq = r.data.requests.find((x) => x.slot === 'withdraw2' && x.user_name === 'Alice Tester');
+    check('admin sees the amount Alice typed ($12.50)', wReq && wReq.asked_cents === 1250 && wReq.status === 'pending', wReq);
+    await putCard(dRow.id, 'withdraw2', wCard);
+    r = await call('/screens/withdraw', { token: D.token });
+    check('Dave\'s own Withdraw 2 is still ready (Alice\'s pending is not his)', r.data.cards.find((c) => c.slot === 'withdraw2').state === 'ready', r.data.cards);
+    r = await call('/screens/withdraw2/ok', { method: 'POST', token: D.token, body: { amount: String((balDave + 1) / 100) } });
+    check('Dave\'s card press above HIS balance is refused', r.status === 400 && /more than your balance/.test(r.data.error), r.data);
+    r = await call(`/admin/screen-requests/${wReq.id}/approve`, { method: 'POST', token: admin, body: { message: 'Done' } });
+    check('accepting a Withdraw card never moves money', r.status === 200 && (await balOf(alice)) === balAlice, r.data);
+
+    // Top-up 2 card: the amount travels too, and must fit under the limit
+    const tCard = { ...wCard, title: 'Top-up 2', number: '111 222' };
+    await putCard(aRow.id, 'topup2', tCard);
+    for (const [name, body] of [['no amount', {}], ['text amount', { amount: 'abc' }]]) {
+      r = await call('/screens/topup2/ok', { method: 'POST', token: alice, body });
+      check(`top-up card press refused: ${name}`, r.status === 400, r.data);
+    }
+    const heldNow = (await rowOf(aliceEmail)).held;
+    await setLimit(aRow.id, { tier: 1, limit: String((heldNow + 5000) / 100) });
+    r = await call('/screens/topup2/ok', { method: 'POST', token: alice, body: { amount: '100' } });
+    check('a top-up above the limit is refused before the card is used', r.status === 400 && /limit/.test(r.data.error), r.data);
+    r = await call('/screens/topup2/ok', { method: 'POST', token: alice, body: { amount: '40' } });
+    check('a top-up under the limit makes the card Pending', r.status === 200 && r.data.state === 'pending', r.data);
+    r = await call('/admin/screen-requests', { token: admin });
+    const tReq = r.data.requests.find((x) => x.slot === 'topup2' && x.user_name === 'Alice Tester');
+    check('admin sees the $40.00 Alice asked to top up', tReq && tReq.asked_cents === 4000, tReq);
+    r = await call(`/admin/screen-requests/${tReq.id}/approve`, { method: 'POST', token: admin, body: { amount: '40' } });
+    check('admin accepts and adds that amount', r.status === 200 && r.data.new_balance === balAlice + 4000, r.data);
+    await setLimit(aRow.id, { tier: aRow.tier, limit: '' });
+
+    // Question boxes also come after the amount
+    r = await call('/admin/topup', { method: 'PUT', token: admin, body: { enabled: true, instruction: 'Answer below.', questions: ['Phone?', 'Reference', ''] } });
+    r = await call('/topup/answers', { method: 'POST', token: D.token, body: { answers: ['+234 801', 'REF#1', ''], amount: 'zz' } });
+    check('question answers with a bad amount are refused', r.status === 400, r.data);
+    r = await call('/topup/answers', { method: 'POST', token: D.token, body: { answers: ['+234 801', 'REF#1', ''], amount: '25' } });
+    check('question answers are saved with the amount', r.status === 201, r.data);
+    r = await call('/admin/topup-answers', { token: admin });
+    check('admin sees the $25.00 next to the answers', r.data.answers[0].amount_cents === 2500 && r.data.answers[0].items[1].answer === 'REF#1', r.data.answers[0]);
+    await call('/admin/topup', { method: 'PUT', token: admin, body: { enabled: false, instruction: 'Answer below.', questions: ['Phone?', 'Reference', ''] } });
+
+    console.log('Withdraw 1 and Withdraw 2 ON together');
+    const both = { enabled: true, message: 'Do this.', number: '1', button: '', success_message: 'Paid.', failed_message: 'Failed.' };
+    await putCard(aRow.id, 'withdraw1', { ...both, title: 'Withdraw 1' });
+    await call('/admin/users/' + aRow.id + '/screens/withdraw1/reset', { method: 'POST', token: admin, body: {} });
+    await putCard(aRow.id, 'withdraw2', { ...both, title: 'Withdraw 2' });
+    await call('/admin/users/' + aRow.id + '/screens/withdraw2/reset', { method: 'POST', token: admin, body: {} });
+    r = await call('/screens/withdraw', { token: alice });
+    check('both Withdraw cards are shown, in order, both ready', r.data.cards.length === 2 && r.data.cards[0].slot === 'withdraw1' && r.data.cards[1].slot === 'withdraw2' && r.data.cards.every((c) => c.state === 'ready'), r.data.cards);
+    r = await call('/screens/withdraw1/ok', { method: 'POST', token: alice, body: { amount: '3' } });
+    r = await call('/screens/withdraw', { token: alice });
+    check('pressing card 1 leaves card 2 ready (they work separately)', r.data.cards[0].state === 'pending' && r.data.cards[1].state === 'ready', r.data.cards.map((c) => c.state));
+    r = await call('/screens/withdraw2/ok', { method: 'POST', token: alice, body: { amount: '4' } });
+    r = await call('/screens/withdraw', { token: alice });
+    check('then card 2 can be sent too, with its own amount', r.data.cards.every((c) => c.state === 'pending') && r.data.cards[0].asked_cents === 300 && r.data.cards[1].asked_cents === 400, r.data.cards);
+    r = await call('/screens/withdraw', { token: D.token });
+    check('Dave is not affected by Alice\'s two cards', r.data.cards.every((c) => c.state === 'ready'), r.data.cards);
+
+    console.log('Uploads on the Withdrawal screen (cards)');
+    const wdBefore = (await call('/admin/withdrawal', { token: admin })).data;
+    await call('/admin/withdrawal', { method: 'PUT', token: admin, body: { enabled: false, count: wdBefore.count, boxes: wdBefore.boxes } });
+    r = await call('/withdrawal/files', { method: 'POST', token: alice, body: { name: 'proof.jpg', data: jpegB64 } });
+    const upJpg = r.data.file && r.data.file.id;
+    check('Global boxes OFF, but Alice has Withdrawal cards ON: she can upload', r.status === 201 && r.data.file.mime === 'image/jpeg', r.data);
+    r = await call('/withdrawal/files', { method: 'POST', token: alice, body: { name: 'form.pdf', data: pdfB64 } });
+    const upPdf = r.data.file && r.data.file.id;
+    check('...a PDF too', r.status === 201 && r.data.file.mime === 'application/pdf', r.data);
+    r = await call('/admin/withdrawal-files', { token: admin });
+    const seen = (id) => r.data.files.find((f) => f.id === id && f.user_name === 'Alice Tester' && f.account_number);
+    check('both show on the admin side, with her name and account', Boolean(seen(upJpg)) && Boolean(seen(upPdf)), r.data.files.slice(0, 3));
+    await putCard(aRow.id, 'withdraw1', { ...both, title: 'Withdraw 1', enabled: false });
+    await putCard(aRow.id, 'withdraw2', { ...both, title: 'Withdraw 2', enabled: false });
+    r = await call('/withdrawal/files', { method: 'POST', token: alice, body: { name: 'late.jpg', data: jpegB64 } });
+    check('with no card ON and the boxes OFF, uploads are closed again', r.status === 403, r.data);
+    await call('/admin/withdrawal', { method: 'PUT', token: admin, body: { enabled: wdBefore.enabled, count: wdBefore.count, boxes: wdBefore.boxes } });
+
     console.log('Admin changes their own login');
     const CUR = ADMIN.password;
     const put = (token, body) => call('/admin/credentials', { method: 'PUT', token, body });

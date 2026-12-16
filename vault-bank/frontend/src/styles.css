@@ -544,3 +544,25 @@ button.plan { cursor: pointer; }
 .wordmark.md { font-size: 1.6rem; }
 .wordmark.sm { font-size: 1.5rem; justify-items: start; }
 .wordmark.sm .wm-tag { font-size: 0.34em; letter-spacing: 0.22em; text-indent: 0; }
+
+/* Per-customer cards (Withdraw 1/2, Top-up 1/2) */
+.screen-card { display: grid; gap: 12px; padding: 4px 0 8px; }
+.screen-title { margin: 0; font-size: 1.15rem; text-align: center; }
+.screen-msg { margin: 0; text-align: center; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.screen-number { font-size: 1.5rem; text-align: center; overflow-wrap: anywhere; letter-spacing: 0.04em; }
+.screen-state { display: grid; gap: 4px; text-align: center; padding: 12px 14px; border-radius: 14px; font-size: 0.95rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.screen-state.pending { background: color-mix(in srgb, #e0a100 18%, transparent); color: #e0a100; font-weight: 700; }
+.screen-state.approved { background: color-mix(in srgb, var(--pos) 16%, transparent); color: var(--pos); }
+.screen-state.declined { background: color-mix(in srgb, var(--neg) 16%, transparent); color: var(--neg); }
+.card-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.limit-box textarea { width: 100%; }
+
+/* Amount shown above the admin's cards */
+.amount-summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+.amount-summary strong { font-size: 1.15rem; flex: 1; }
+.link-btn { background: none; border: 0; color: var(--primary); font-weight: 700; text-decoration: underline; cursor: pointer; padding: 6px; }
+
+.ask-amount { display: block; margin-top: 2px; font-size: 0.9rem; }
+.file-name .status-pill { justify-self: start; margin-left: 0; }
+
+.screen-extra { margin: 0; padding: 12px 14px; border-radius: 14px; background: var(--surface-2, rgba(128,128,128,.12)); white-space: pre-wrap; overflow-wrap: anywhere; text-align: center; }

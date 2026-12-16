@@ -6,6 +6,8 @@ export const usd = (cents) =>
 const parse = (ts) => new Date(ts.replace(' ', 'T') + 'Z');
 
 export const when = (ts) => (ts ? parse(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
+// For timestamps that are milliseconds since 1970 (card requests), not database date strings.
+export const whenMs = (ms) => (ms ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
 export const timeOnly = (ts) => (ts ? parse(ts).toLocaleTimeString([], { timeStyle: 'short' }) : '');
 
 export function dayLabel(ts) {
@@ -81,3 +83,11 @@ export async function prepareAttachment(file) {
 // "Tier 1 · Limit $50,000.00" or "Tier 2 · No limit". `account.limit` is in cents, null = no limit.
 export const tierLine = (account) =>
   account ? `Tier ${account.tier} · ${account.limit === null || account.limit === undefined ? 'No limit' : `Limit ${usd(account.limit)}`}` : '';
+
+// "12.5" -> 1250 cents. Returns null when it is not an amount above zero with at most 2 decimals.
+export function parseAmount(text) {
+  const t = String(text ?? '').trim();
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(t)) return null;
+  const cents = Math.round(parseFloat(t) * 100);
+  return cents > 0 ? cents : null;
+}
