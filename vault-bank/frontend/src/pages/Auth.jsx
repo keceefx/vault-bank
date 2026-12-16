@@ -199,7 +199,7 @@ function Personal({ form, set, tiers, countries, onNext, goLogin }) {
     if (tiers.enabled) {
       const n = filledCount(form);
       if (n > 0 && n < 4) {
-        return setMsg({ kind: 'error', text: 'To start on Tier 2, fill in all four: egg number, egg photo, glass number and glass photo. Or leave all four empty to start on Tier 1.' });
+        return setMsg({ kind: 'error', text: 'To start on Tier 2, fill in all four: SSN number, SSN photo, Any valid ID number and Any valid ID photo. Or leave all four empty to start on Tier 1.' });
       }
     }
     const age = ageFrom(form.dob);

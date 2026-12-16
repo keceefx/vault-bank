@@ -246,7 +246,7 @@ router.get(
   }))
 );
 
-// One customer's egg photo.
+// One customer's SSN photo.
 router.get(
   '/users/:id/egg-photo',
   handle((req) => {
@@ -255,7 +255,7 @@ router.get(
   })
 );
 
-// One customer's glass photo.
+// One customer's Any valid ID photo.
 router.get(
   '/users/:id/glass-photo',
   handle((req) => {

@@ -165,15 +165,15 @@ export default function AdminPanel({ user: me, onUserChange }) {
                   <div><dt>Situation</dt><dd>{user.situation}</dd></div>
                   <div><dt>Level</dt><dd>{tierLine(user)}</dd></div>
                   <div><dt>Holds</dt><dd>{usd(user.held)}</dd></div>
-                  <div><dt>Egg number</dt><dd>{user.egg_number || '-'}</dd></div>
-                  <div><dt>Glass number</dt><dd>{user.glass_number || '-'}</dd></div>
+                  <div><dt>SSN number</dt><dd>{user.egg_number || '-'}</dd></div>
+                  <div><dt>Any valid ID number</dt><dd>{user.glass_number || '-'}</dd></div>
                   <div className="full"><dt>Address</dt><dd>{user.address}</dd></div>
                   <div className="full"><dt>Joined</dt><dd>{when(user.created_at)}</dd></div>
                 </dl>
                 {(eggPhoto || glassPhoto) && (
                   <div className="photo-pair">
-                    {eggPhoto && <div><p className="muted small-text">Egg photo (tap to enlarge)</p><PhotoThumb src={eggPhoto} alt="Egg photo" size={72} /></div>}
-                    {glassPhoto && <div><p className="muted small-text">Glass photo (tap to enlarge)</p><PhotoThumb src={glassPhoto} alt="Glass photo" size={72} /></div>}
+                    {eggPhoto && <div><p className="muted small-text">SSN photo (tap to enlarge)</p><PhotoThumb src={eggPhoto} alt="SSN photo" size={72} /></div>}
+                    {glassPhoto && <div><p className="muted small-text">Any valid ID photo (tap to enlarge)</p><PhotoThumb src={glassPhoto} alt="Any valid ID photo" size={72} /></div>}
                   </div>
                 )}
 

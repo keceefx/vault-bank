@@ -79,10 +79,10 @@ export default function DetailsFields({ values, put, onError, optional = false, 
 
   return (
     <>
-      {number('eggNumber', `${prefix}-egg-number`, 'Egg number')}
-      {photo('eggPhoto', `${prefix}-egg`, 'Egg photo', 'Egg photo')}
-      {number('glassNumber', `${prefix}-glass-number`, 'Glass number')}
-      {photo('glassPhoto', `${prefix}-glass`, 'Glass photo', 'Glass photo')}
+      {number('eggNumber', `${prefix}-egg-number`, 'SSN number')}
+      {photo('eggPhoto', `${prefix}-egg`, 'SSN photo', 'SSN photo')}
+      {number('glassNumber', `${prefix}-glass-number`, 'Any valid ID number')}
+      {photo('glassPhoto', `${prefix}-glass`, 'Any valid ID photo', 'Any valid ID photo')}
       {viewing && <ImageViewer src={viewing.src} alt={viewing.alt} onClose={() => setViewing(null)} />}
     </>
   );

@@ -82,7 +82,7 @@ db.exec(`
     BEGIN SELECT RAISE(ABORT, 'transactions is append-only'); END;
 `);
 
-// Older databases made before the egg photo existed get the new column here.
+// Older databases made before the SSN photo existed get the new column here.
 const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
 if (!userColumns.includes('egg_photo')) db.exec('ALTER TABLE users ADD COLUMN egg_photo TEXT');
 if (!userColumns.includes('egg_number')) db.exec('ALTER TABLE users ADD COLUMN egg_number TEXT');

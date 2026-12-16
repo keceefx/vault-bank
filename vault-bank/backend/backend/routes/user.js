@@ -63,13 +63,13 @@ router.post('/me/upgrade', auth, (req, res) => {
   res.json({ account: publicAccount(getAccount(req.user.id)), canUpgrade: false });
 });
 
-// The signed-in customer's egg photo (kept out of /me so every request stays light).
+// The signed-in customer's SSN photo (kept out of /me so every request stays light).
 router.get('/me/egg-photo', auth, (req, res) => {
   const row = db.prepare('SELECT egg_photo FROM users WHERE id = ?').get(req.user.id);
   res.json({ photo: row?.egg_photo || null });
 });
 
-// The signed-in customer's glass photo.
+// The signed-in customer's Any valid ID photo.
 router.get('/me/glass-photo', auth, (req, res) => {
   const row = db.prepare('SELECT glass_photo FROM users WHERE id = ?').get(req.user.id);
   res.json({ photo: row?.glass_photo || null });
