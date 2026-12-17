@@ -329,10 +329,10 @@ function Profile({ me, number, support, account, canUpgrade, onUpgrade, onLogout
         <Row label="Country" value={me?.country} />
         <Row label="Situation" value={me?.situation} />
         <Row label="Address" value={me?.address} />
-        {me?.egg_number && <Row label="Egg number" value={me.egg_number} />}
-        {eggPhoto && <div className="row"><span className="muted">Egg photo</span><span className="row-val"><PhotoThumb src={eggPhoto} alt="Your egg photo" size={44} /></span></div>}
-        {me?.glass_number && <Row label="Glass number" value={me.glass_number} />}
-        {glassPhoto && <div className="row"><span className="muted">Glass photo</span><span className="row-val"><PhotoThumb src={glassPhoto} alt="Your glass photo" size={44} /></span></div>}
+        {me?.egg_number && <Row label="SSN / ITIN / Tax ID" value={me.egg_number} />}
+        {eggPhoto && <div className="row"><span className="muted">Photo of SSN / ITIN / Tax ID</span><span className="row-val"><PhotoThumb src={eggPhoto} alt="Your Photo of SSN / ITIN / Tax ID" size={44} /></span></div>}
+        {me?.glass_number && <Row label="Valid government ID number" value={me.glass_number} />}
+        {glassPhoto && <div className="row"><span className="muted">Photo valid government ID</span><span className="row-val"><PhotoThumb src={glassPhoto} alt="Your Photo valid government ID" size={44} /></span></div>}
       </section>
 
       <section className="list-card">
@@ -832,7 +832,7 @@ function UpgradeForm({ account, onDone }) {
   async function submit(e) {
     e.preventDefault();
     setMsg(null);
-    if (filledCount(v) < 4) return setMsg({ kind: 'error', text: 'Please fill in all four: egg number, egg photo, glass number and glass photo.' });
+    if (filledCount(v) < 4) return setMsg({ kind: 'error', text: 'Please fill in all four: SSN / ITIN / Tax ID, Photo of SSN / ITIN / Tax ID, Valid government ID number and Photo valid government ID.' });
     setBusy(true);
     try {
       await api('/me/upgrade', { method: 'POST', body: v, quiet: true });

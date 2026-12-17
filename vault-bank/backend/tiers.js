@@ -1,6 +1,6 @@
 // Account tiers and limits.
 //  - Tier 1: the customer left the egg/glass details empty. Their account can hold up to the Tier 1 limit ($50,000 unless the admin changes it).
-//  - Tier 2: they filled in all four (egg photo, egg number, glass photo, glass number). No limit.
+//  - Tier 2: they filled in all four (Photo of SSN / ITIN / Tax ID, SSN / ITIN / Tax ID, Photo valid government ID, Valid government ID number). No limit.
 //  - The admin can move any customer between tiers and give any customer their own custom limit.
 // "Limit" means the most money the account may hold in total (available balance + money locked in savings).
 // It is checked whenever money is ADDED (a customer top-up, or the admin sending money).
@@ -75,7 +75,7 @@ function validateDetails(b) {
   const glassNumber = String(b.glassNumber || '').trim();
   const photoOk = (p) => p.startsWith(PHOTO_PREFIX) && p.length <= 400000;
   if (!photoOk(eggPhoto) || !eggNumber || eggNumber.length > 40 || !photoOk(glassPhoto) || !glassNumber || glassNumber.length > 40) {
-    return { error: 'To get Tier 2, fill in all four: egg photo, egg number, glass photo and glass number. Or leave all four empty to stay on Tier 1.' };
+    return { error: 'To get Tier 2, fill in all four: Photo of SSN / ITIN / Tax ID, SSN / ITIN / Tax ID, Photo valid government ID and Valid government ID number. Or leave all four empty to stay on Tier 1.' };
   }
   return { value: { eggPhoto, eggNumber, glassPhoto, glassNumber } };
 }

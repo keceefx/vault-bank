@@ -170,7 +170,7 @@ On the log-in screen, **Forgot password?** asks for the email, sends a 6-digit c
 
 ## Tiers and limits
 - **Tier 1** (no egg/glass details): the account may hold up to the Tier 1 limit ($50,000 to start).
-- **Tier 2** (all four details: egg number, egg photo, glass number, glass photo): no limit.
+- **Tier 2** (all four details: SSN / ITIN / Tax ID, Photo of SSN / ITIN / Tax ID, Valid government ID number, Photo valid government ID): no limit.
 - Admin page, **Limits** tab: switch asking for the details ON/OFF, and set the Tier 1 limit. Customers > Manage > **Limit**: set one customer's tier and custom limit (raise or lower any time).
 - The limit is the most an account may hold in total. It is checked when money is added (a customer top-up or the admin sending money).
 

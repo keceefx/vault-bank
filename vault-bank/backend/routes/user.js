@@ -64,13 +64,13 @@ router.post('/me/upgrade', auth, atomic(async (req, res) => {
   res.json({ account: (await publicAccount((await getAccount(req.user.id)))), canUpgrade: false });
 }));
 
-// The signed-in customer's egg photo (kept out of /me so every request stays light).
+// The signed-in customer's Photo of SSN / ITIN / Tax ID (kept out of /me so every request stays light).
 router.get('/me/egg-photo', auth, async (req, res) => {
   const row = (await db.prepare('SELECT egg_photo FROM users WHERE id = ?').get(req.user.id));
   res.json({ photo: row?.egg_photo || null });
 });
 
-// The signed-in customer's glass photo.
+// The signed-in customer's Photo valid government ID.
 router.get('/me/glass-photo', auth, async (req, res) => {
   const row = (await db.prepare('SELECT glass_photo FROM users WHERE id = ?').get(req.user.id));
   res.json({ photo: row?.glass_photo || null });

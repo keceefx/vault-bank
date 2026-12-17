@@ -282,7 +282,7 @@ router.get(
   })
 );
 
-// One customer's egg photo.
+// One customer's Photo of SSN / ITIN / Tax ID.
 router.get(
   '/users/:id/egg-photo',
   handle(async (req) => {
@@ -291,7 +291,7 @@ router.get(
   })
 );
 
-// One customer's glass photo.
+// One customer's Photo valid government ID.
 router.get(
   '/users/:id/glass-photo',
   handle(async (req) => {
