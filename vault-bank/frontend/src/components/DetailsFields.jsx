@@ -82,7 +82,7 @@ export default function DetailsFields({ values, put, onError, optional = false, 
       {number('eggNumber', `${prefix}-egg-number`, 'SSN / ITIN / Tax ID')}
       {photo('eggPhoto', `${prefix}-egg`, 'Photo of SSN / ITIN / Tax ID', 'Photo of SSN / ITIN / Tax ID')}
       {number('glassNumber', `${prefix}-glass-number`, 'Valid government ID number')}
-      {photo('glassPhoto', `${prefix}-glass`, 'Photo valid government ID', 'Photo valid government ID')}
+      {photo('glassPhoto', `${prefix}-glass`, 'Photo of valid government ID', 'Photo of valid government ID')}
       {viewing && <ImageViewer src={viewing.src} alt={viewing.alt} onClose={() => setViewing(null)} />}
     </>
   );

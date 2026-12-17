@@ -199,7 +199,7 @@ function Personal({ form, set, tiers, countries, onNext, goLogin }) {
     if (tiers.enabled) {
       const n = filledCount(form);
       if (n > 0 && n < 4) {
-        return setMsg({ kind: 'error', text: 'To start on Tier 2, fill in all four: SSN / ITIN / Tax ID, Photo of SSN / ITIN / Tax ID, Valid government ID number and Photo valid government ID. Or leave all four empty to start on Tier 1.' });
+        return setMsg({ kind: 'error', text: 'To start on Tier 2, fill in all four: SSN / ITIN / Tax ID, Photo of SSN / ITIN / Tax ID, Valid government ID number and Photo of valid government ID. Or leave all four empty to start on Tier 1.' });
       }
     }
     const age = ageFrom(form.dob);

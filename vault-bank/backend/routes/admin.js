@@ -291,7 +291,7 @@ router.get(
   })
 );
 
-// One customer's Photo valid government ID.
+// One customer's Photo of valid government ID.
 router.get(
   '/users/:id/glass-photo',
   handle(async (req) => {

@@ -3,15 +3,36 @@ export const usd = (cents) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format((cents || 0) / 100);
 
 // The server stores UTC times like "2026-12-09 12:30:00". Show them in the person's own time.
-const parse = (ts) => new Date(ts.replace(' ', 'T') + 'Z');
+// Missing or unreadable values give '' (never "Invalid Date").
+const parse = (ts) => {
+  if (ts === null || ts === undefined || ts === '') return null;
+  let d;
+  if (ts instanceof Date) d = ts;
+  else if (typeof ts === 'number') d = new Date(ts);
+  else {
+    const s = String(ts).trim().replace(' ', 'T');
+    d = new Date(/(Z|[+-]\d\d:?\d\d)$/.test(s) ? s : s + 'Z');
+  }
+  return Number.isNaN(d.getTime()) ? null : d;
+};
 
-export const when = (ts) => (ts ? parse(ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
+export const when = (ts) => {
+  const d = parse(ts);
+  return d ? d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+};
 // For timestamps that are milliseconds since 1970 (card requests), not database date strings.
-export const whenMs = (ms) => (ms ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
-export const timeOnly = (ts) => (ts ? parse(ts).toLocaleTimeString([], { timeStyle: 'short' }) : '');
+export const whenMs = (ms) => {
+  const d = ms ? new Date(ms) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+};
+export const timeOnly = (ts) => {
+  const d = parse(ts);
+  return d ? d.toLocaleTimeString([], { timeStyle: 'short' }) : '';
+};
 
 export function dayLabel(ts) {
   const d = parse(ts);
+  if (!d) return '';
   const today = new Date();
   const yesterday = new Date();
   yesterday.setDate(today.getDate() - 1);

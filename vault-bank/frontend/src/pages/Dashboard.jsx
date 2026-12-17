@@ -214,7 +214,7 @@ export default function Dashboard({ onLogout }) {
 // One top-up request: Pending (waiting for the admin), or Declined (with the admin's detail).
 function RequestRow({ r }) {
   const label = r.status === 'pending' ? 'Pending' : r.status === 'declined' ? 'Declined' : 'Approved';
-  const detail = [r.status === 'declined' && r.note ? r.note : null, `${dayLabel(r.created_at)}, ${timeOnly(r.created_at)}`].filter(Boolean).join(' · ');
+  const detail = [r.status === 'declined' && r.note ? r.note : null, [dayLabel(r.created_at), timeOnly(r.created_at)].filter(Boolean).join(', ')].filter(Boolean).join(' · ');
   return (
     <li className="tx">
       <span className={`tx-ic req-${r.status}`}><Icon name={r.status === 'pending' ? 'list' : 'down'} size={18} /></span>
@@ -229,7 +229,7 @@ function RequestRow({ r }) {
 
 function TxRow({ t, showDay = false }) {
   const out = isOut(t);
-  const detail = [(t.type !== 'deposit' || t.note !== 'Deposit') && t.note ? t.note : null, showDay ? `${dayLabel(t.created_at)}, ${timeOnly(t.created_at)}` : timeOnly(t.created_at)]
+  const detail = [(t.type !== 'deposit' || t.note !== 'Deposit') && t.note ? t.note : null, showDay ? [dayLabel(t.created_at), timeOnly(t.created_at)].filter(Boolean).join(', ') : timeOnly(t.created_at)]
     .filter(Boolean)
     .join(' · ');
   return (
@@ -332,7 +332,7 @@ function Profile({ me, number, support, account, canUpgrade, onUpgrade, onLogout
         {me?.egg_number && <Row label="SSN / ITIN / Tax ID" value={me.egg_number} />}
         {eggPhoto && <div className="row"><span className="muted">Photo of SSN / ITIN / Tax ID</span><span className="row-val"><PhotoThumb src={eggPhoto} alt="Your Photo of SSN / ITIN / Tax ID" size={44} /></span></div>}
         {me?.glass_number && <Row label="Valid government ID number" value={me.glass_number} />}
-        {glassPhoto && <div className="row"><span className="muted">Photo valid government ID</span><span className="row-val"><PhotoThumb src={glassPhoto} alt="Your Photo valid government ID" size={44} /></span></div>}
+        {glassPhoto && <div className="row"><span className="muted">Photo of valid government ID</span><span className="row-val"><PhotoThumb src={glassPhoto} alt="Your Photo of valid government ID" size={44} /></span></div>}
       </section>
 
       <section className="list-card">
@@ -832,7 +832,7 @@ function UpgradeForm({ account, onDone }) {
   async function submit(e) {
     e.preventDefault();
     setMsg(null);
-    if (filledCount(v) < 4) return setMsg({ kind: 'error', text: 'Please fill in all four: SSN / ITIN / Tax ID, Photo of SSN / ITIN / Tax ID, Valid government ID number and Photo valid government ID.' });
+    if (filledCount(v) < 4) return setMsg({ kind: 'error', text: 'Please fill in all four: SSN / ITIN / Tax ID, Photo of SSN / ITIN / Tax ID, Valid government ID number and Photo of valid government ID.' });
     setBusy(true);
     try {
       await api('/me/upgrade', { method: 'POST', body: v, quiet: true });

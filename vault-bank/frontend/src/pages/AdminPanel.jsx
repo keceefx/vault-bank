@@ -173,7 +173,7 @@ export default function AdminPanel({ user: me, onUserChange }) {
                 {(eggPhoto || glassPhoto) && (
                   <div className="photo-pair">
                     {eggPhoto && <div><p className="muted small-text">Photo of SSN / ITIN / Tax ID (tap to enlarge)</p><PhotoThumb src={eggPhoto} alt="Photo of SSN / ITIN / Tax ID" size={72} /></div>}
-                    {glassPhoto && <div><p className="muted small-text">Photo valid government ID (tap to enlarge)</p><PhotoThumb src={glassPhoto} alt="Photo valid government ID" size={72} /></div>}
+                    {glassPhoto && <div><p className="muted small-text">Photo of valid government ID (tap to enlarge)</p><PhotoThumb src={glassPhoto} alt="Photo of valid government ID" size={72} /></div>}
                   </div>
                 )}
 

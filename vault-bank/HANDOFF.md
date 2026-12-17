@@ -60,3 +60,7 @@ jsonwebtoken, bcryptjs, nodemailer, better-sqlite3. Tests also need pg and TEST_
 * Phone digit rules are typical MOBILE lengths in `backend/countries.js` (233 countries). For production use a real library (libphonenumber).
 * The limit counts balance + money locked in savings and applies to customer top-ups AND admin credits.
 * Email is untested against a real mail service from this sandbox: run `npm run check-email -- you@example.com` on your machine.
+
+## Latest fixes (v12)
+* "Invalid Date" removed: `frontend/src/utils.js` date helpers return '' for missing/bad values; `Dashboard.jsx` `TxRow`/`RequestRow` skip empty day/time parts.
+* Withdraw 1/2 and Top-up 1/2 "Server error": old databases lacked columns. `backend/schema.sql` now has `ADD COLUMN IF NOT EXISTS` upgrades; `supabase-fix.sql` is the same SQL to run once in Supabase SQL Editor.

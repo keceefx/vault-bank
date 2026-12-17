@@ -70,7 +70,7 @@ router.get('/me/egg-photo', auth, async (req, res) => {
   res.json({ photo: row?.egg_photo || null });
 });
 
-// The signed-in customer's Photo valid government ID.
+// The signed-in customer's Photo of valid government ID.
 router.get('/me/glass-photo', auth, async (req, res) => {
   const row = (await db.prepare('SELECT glass_photo FROM users WHERE id = ?').get(req.user.id));
   res.json({ photo: row?.glass_photo || null });

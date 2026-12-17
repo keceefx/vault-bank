@@ -140,7 +140,7 @@ async function main() {
     r = await call('/register/start', { method: 'POST', body: profile(email, { eggPhoto: '' }) });
     check('missing Photo of SSN / ITIN / Tax ID rejected', r.status === 400);
     r = await call('/register/start', { method: 'POST', body: profile(email, { glassPhoto: '' }) });
-    check('missing Photo valid government ID rejected', r.status === 400);
+    check('missing Photo of valid government ID rejected', r.status === 400);
     r = await call('/register/start', { method: 'POST', body: profile(email, { eggPhoto: 'data:text/html;base64,AAAA' }) });
     check('non-photo rejected', r.status === 400);
     r = await call('/register/start', { method: 'POST', body: profile(email, { password: 'short' }) });
@@ -244,7 +244,7 @@ async function main() {
     r = await call('/me', { token: alice });
     check('SSN / ITIN / Tax ID saved', r.status === 200 && r.data.user.egg_number === 'E-4821' && r.data.user.glass_number === 'G-100', r.data);
     r = await call('/me/glass-photo', { token: alice });
-    check('customer sees own Photo valid government ID', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
+    check('customer sees own Photo of valid government ID', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
     r = await call('/me/egg-photo', { token: alice });
     check('customer sees own Photo of SSN / ITIN / Tax ID', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
     check('pending sign-up cleaned up', !(await raw.prepare('SELECT 1 FROM pending_registrations WHERE email = ?').get(email)));
@@ -330,7 +330,7 @@ async function main() {
     r = await call(`/admin/users/${row.id}/egg-photo`, { token: admin });
     check('admin sees customer Photo of SSN / ITIN / Tax ID', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
     r = await call(`/admin/users/${row.id}/glass-photo`, { token: admin });
-    check('admin sees customer Photo valid government ID', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
+    check('admin sees customer Photo of valid government ID', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
     r = await call(`/admin/users/${row.id}/egg-photo`, { token: alice });
     check('customer cannot read admin photo route', r.status === 403, r.data);
 
