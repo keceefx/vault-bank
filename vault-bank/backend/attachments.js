@@ -3,45 +3,11 @@
 //  - Only JPEG, PNG and PDF are accepted. The type is read from the file's first bytes,
 //    never from what the browser says, so a renamed file cannot slip through.
 //  - Files are kept in the database as base64 text. They can be added, never edited or deleted.
-const { db, ready } = require('./db');
+const { db } = require('./db');
 
 const MAX_BYTES = 700 * 1024; // size of the file itself (it travels as ~930 KB of text)
 const MAX_FILES = 10; // per customer
 const MAX_NAME = 120;
-
-async function initAttachmentsTable() {
-  await ready;
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS withdrawal_files (
-      id         SERIAL PRIMARY KEY,
-      user_id    INTEGER NOT NULL REFERENCES users(id),
-      name       TEXT NOT NULL,
-      mime       TEXT NOT NULL,
-      size       INTEGER NOT NULL,
-      data       TEXT NOT NULL,
-      created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-
-    CREATE OR REPLACE FUNCTION prevent_withdrawal_files_mutation()
-    RETURNS TRIGGER AS $$
-    BEGIN
-      RAISE EXCEPTION 'withdrawal_files is append-only';
-    END;
-    $$ LANGUAGE plpgsql;
-
-    DROP TRIGGER IF EXISTS withdrawal_files_no_update ON withdrawal_files;
-    CREATE TRIGGER withdrawal_files_no_update
-      BEFORE UPDATE ON withdrawal_files
-      FOR EACH ROW EXECUTE FUNCTION prevent_withdrawal_files_mutation();
-
-    DROP TRIGGER IF EXISTS withdrawal_files_no_delete ON withdrawal_files;
-    CREATE TRIGGER withdrawal_files_no_delete
-      BEFORE DELETE ON withdrawal_files
-      FOR EACH ROW EXECUTE FUNCTION prevent_withdrawal_files_mutation();
-  `);
-}
-
-const attachmentsReady = initAttachmentsTable();
 
 // What kind of file is this, going by its first bytes? Returns a mime type or null.
 function sniff(buf) {
@@ -66,60 +32,33 @@ async function addFile(userId, name, input) {
   const mime = sniff(buf);
   if (!mime) return { error: 'Only photos (JPG or PNG) and PDF files are allowed.' };
 
-  await attachmentsReady;
-  const { rows: countRows } = await db.query(
-    'SELECT COUNT(*)::int AS n FROM withdrawal_files WHERE user_id = $1',
-    [userId]
-  );
-  const count = Number(countRows[0]?.n || 0);
+  const count = (await db.prepare('SELECT COUNT(*) AS n FROM withdrawal_files WHERE user_id = ?').get(userId)).n;
   if (count >= MAX_FILES) return { error: `You can attach up to ${MAX_FILES} files.` };
 
-  const { rows } = await db.query(
-    'INSERT INTO withdrawal_files (user_id, name, mime, size, data) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, mime, size, created_at',
-    [userId, cleanName(name), mime, buf.length, b64]
-  );
-  return { file: { ...rows[0], size: Number(rows[0].size) } };
+  const info = (await db
+    .prepare('INSERT INTO withdrawal_files (user_id, name, mime, size, data) VALUES (?, ?, ?, ?, ?) RETURNING id')
+    .get(userId, cleanName(name), mime, buf.length, b64));
+  return { file: (await db.prepare('SELECT id, name, mime, size, created_at FROM withdrawal_files WHERE id = ?').get(info.id)) };
 }
 
-async function listFor(userId) {
-  await attachmentsReady;
-  const { rows } = await db.query(
-    'SELECT id, name, mime, size, created_at FROM withdrawal_files WHERE user_id = $1 ORDER BY id DESC',
-    [userId]
-  );
-  return rows.map((r) => ({ ...r, size: Number(r.size) }));
-}
+const listFor = async (userId) =>
+  (await db.prepare('SELECT id, name, mime, size, created_at FROM withdrawal_files WHERE user_id = ? ORDER BY id DESC').all(userId));
 
-async function listAll() {
-  await attachmentsReady;
-  const { rows } = await db.query(
-    `SELECT f.id, f.name, f.mime, f.size, f.created_at, u.name AS user_name, u.email, a.account_number
-       FROM withdrawal_files f
-       JOIN users u ON u.id = f.user_id
-       LEFT JOIN accounts a ON a.user_id = f.user_id
-      ORDER BY f.id DESC LIMIT 500`
-  );
-  return rows.map((r) => ({ ...r, size: Number(r.size) }));
-}
+const listAll = async () =>
+  (await db
+    .prepare(
+      `SELECT f.id, f.name, f.mime, f.size, f.created_at, u.name AS user_name, u.email, a.account_number
+         FROM withdrawal_files f
+         JOIN users u ON u.id = f.user_id
+         LEFT JOIN accounts a ON a.user_id = f.user_id
+        ORDER BY f.id DESC LIMIT 500`
+    )
+    .all());
 
-async function getOne(id) {
+const getOne = async (id) => {
   if (!/^\d{1,12}$/.test(String(id))) return null; // junk ids are simply "not found"
-  await attachmentsReady;
-  const { rows } = await db.query(
-    'SELECT id, name, mime, size, data, created_at FROM withdrawal_files WHERE id = $1',
-    [Number(id)]
-  );
-  const f = rows[0];
-  return f
-    ? {
-        id: f.id,
-        name: f.name,
-        mime: f.mime,
-        size: Number(f.size),
-        created_at: f.created_at,
-        data: `data:${f.mime};base64,${f.data}`,
-      }
-    : null;
-}
+  const f = (await db.prepare('SELECT id, name, mime, size, data, created_at FROM withdrawal_files WHERE id = ?').get(Number(id)));
+  return f ? { id: f.id, name: f.name, mime: f.mime, size: f.size, created_at: f.created_at, data: `data:${f.mime};base64,${f.data}` } : null;
+};
 
-module.exports = { addFile, listFor, listAll, getOne, MAX_BYTES, MAX_FILES, attachmentsReady };
+module.exports = { addFile, listFor, listAll, getOne, MAX_BYTES, MAX_FILES };

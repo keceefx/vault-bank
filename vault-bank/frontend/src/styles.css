@@ -564,3 +564,10 @@ button.plan { cursor: pointer; }
 
 .ask-amount { display: block; margin-top: 2px; font-size: 0.9rem; }
 .file-name .status-pill { justify-self: start; margin-left: 0; }
+
+.screen-extra { margin: 0; padding: 12px 14px; border-radius: 14px; background: var(--surface-2, rgba(128,128,128,.12)); white-space: pre-wrap; overflow-wrap: anywhere; text-align: center; }
+
+/* Copy box on customer cards: full width, long letter-and-digit codes wrap onto new lines */
+.screen-card .acct-box { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; box-sizing: border-box; }
+.screen-card .screen-number { display: block; min-width: 0; font-size: 1.25rem; line-height: 1.6; word-break: break-all; user-select: all; }
+.screen-card .acct-box .copy-btn { align-self: center; }

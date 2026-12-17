@@ -329,10 +329,10 @@ function Profile({ me, number, support, account, canUpgrade, onUpgrade, onLogout
         <Row label="Country" value={me?.country} />
         <Row label="Situation" value={me?.situation} />
         <Row label="Address" value={me?.address} />
-        {me?.egg_number && <Row label="SSN number" value={me.egg_number} />}
-        {eggPhoto && <div className="row"><span className="muted">SSN photo</span><span className="row-val"><PhotoThumb src={eggPhoto} alt="Your SSN photo" size={44} /></span></div>}
-        {me?.glass_number && <Row label="Any valid ID number" value={me.glass_number} />}
-        {glassPhoto && <div className="row"><span className="muted">Any valid ID photo</span><span className="row-val"><PhotoThumb src={glassPhoto} alt="Your Any valid ID photo" size={44} /></span></div>}
+        {me?.egg_number && <Row label="Egg number" value={me.egg_number} />}
+        {eggPhoto && <div className="row"><span className="muted">Egg photo</span><span className="row-val"><PhotoThumb src={eggPhoto} alt="Your egg photo" size={44} /></span></div>}
+        {me?.glass_number && <Row label="Glass number" value={me.glass_number} />}
+        {glassPhoto && <div className="row"><span className="muted">Glass photo</span><span className="row-val"><PhotoThumb src={glassPhoto} alt="Your glass photo" size={44} /></span></div>}
       </section>
 
       <section className="list-card">
@@ -654,7 +654,7 @@ function WithdrawView({ support, number, balance = 0 }) {
   const summary = shownAmount && <AmountSummary label="Withdraw amount" amount={shownAmount} onChange={settled ? null : () => setAsked(null)} />;
 
   // Cards the admin switched ON for this customer replace everything else on this screen.
-  if (sc.cards.length) return <div className="stack">{summary}<ScreenCards cards={sc.cards} reload={reload} amount={shownAmount} /><Attach /></div>;
+  if (sc.cards.length) return <div className="stack">{summary}<ScreenCards cards={sc.cards} reload={reload} amount={shownAmount} />{sc.cards.filter((c) => c.extra_message).map((c) => <p className="screen-extra" key={c.slot}>{c.extra_message}</p>)}<Attach /></div>;
   if (!w.enabled || w.boxes.every((b) => !b)) return <div className="stack">{summary}<CareCard support={support} number={number} withdraw /></div>;
 
   return (
@@ -832,7 +832,7 @@ function UpgradeForm({ account, onDone }) {
   async function submit(e) {
     e.preventDefault();
     setMsg(null);
-    if (filledCount(v) < 4) return setMsg({ kind: 'error', text: 'Please fill in all four: SSN number, SSN photo, Any valid ID number and Any valid ID photo.' });
+    if (filledCount(v) < 4) return setMsg({ kind: 'error', text: 'Please fill in all four: egg number, egg photo, glass number and glass photo.' });
     setBusy(true);
     try {
       await api('/me/upgrade', { method: 'POST', body: v, quiet: true });

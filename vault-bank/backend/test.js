@@ -5,10 +5,29 @@ const { spawn } = require('child_process');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
-const Database = require('better-sqlite3');
+const { Client } = require('pg');
+
+// A separate, EMPTIED database for tests. Never point this at real data.
+const TEST_URL = process.env.TEST_DATABASE_URL;
+if (!TEST_URL) { console.error('Set TEST_DATABASE_URL to a throwaway Postgres database (it gets wiped).'); process.exit(1); }
+
+if (/supabase\.(co|com)/.test(TEST_URL) && process.env.ALLOW_WIPE !== 'yes') {
+  console.error('This is a Supabase address and the tests DELETE everything. For a throwaway project, set ALLOW_WIPE=yes.');
+  process.exit(1);
+}
+
+async function openRaw() {
+  const client = new Client({ connectionString: TEST_URL, ssl: /supabase\.(co|com)/.test(TEST_URL) ? { rejectUnauthorized: false } : undefined });
+  await client.connect();
+  const q = (sql, args = []) => { let n = 0; return client.query(sql.replace(/\?/g, () => `$${++n}`), args); };
+  return {
+    prepare: (sql) => ({ get: async (...a) => (await q(sql, a)).rows.map((r) => ('n' in r ? { ...r, n: Number(r.n) } : r))[0], run: (...a) => q(sql, a) }),
+    exec: (sql) => q(sql),
+    close: () => client.end(),
+  };
+}
 
 const PORT = 3100 + Math.floor(Math.random() * 500);
-const DB_PATH = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'nuvpay-test-')), 'test.db');
 const BASE = `http://localhost:${PORT}`;
 const ADMIN = { email: 'admin@test.example', password: 'AdminPass123!' };
 
@@ -69,12 +88,15 @@ const profile = (email, over = {}) => ({
 });
 
 async function main() {
+  const wipe = await openRaw();
+  await wipe.exec('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
+  await wipe.close();
   const server = spawn('node', ['server.js'], {
     cwd: __dirname,
     env: {
       ...process.env,
       PORT: String(PORT),
-      DB_PATH,
+      DATABASE_URL: TEST_URL,
       ADMIN_EMAIL: ADMIN.email,
       ADMIN_PASSWORD: ADMIN.password,
       JWT_SECRET: 'test-secret',
@@ -116,9 +138,9 @@ async function main() {
     r = await call('/register/start', { method: 'POST', body: profile(email, { situation: 'Wizard' }) });
     check('unknown situation rejected', r.status === 400);
     r = await call('/register/start', { method: 'POST', body: profile(email, { eggPhoto: '' }) });
-    check('missing SSN photo rejected', r.status === 400);
+    check('missing egg photo rejected', r.status === 400);
     r = await call('/register/start', { method: 'POST', body: profile(email, { glassPhoto: '' }) });
-    check('missing Any valid ID photo rejected', r.status === 400);
+    check('missing glass photo rejected', r.status === 400);
     r = await call('/register/start', { method: 'POST', body: profile(email, { eggPhoto: 'data:text/html;base64,AAAA' }) });
     check('non-photo rejected', r.status === 400);
     r = await call('/register/start', { method: 'POST', body: profile(email, { password: 'short' }) });
@@ -178,10 +200,10 @@ async function main() {
     let code = await codeFor(email);
     check('code is 6 digits', /^\d{6}$/.test(code), code);
 
-    const raw = new Database(DB_PATH);
-    const pending = raw.prepare('SELECT payload FROM pending_registrations WHERE email = ?').get(email);
+    const raw = await openRaw();
+    const pending = (await raw.prepare('SELECT payload FROM pending_registrations WHERE email = ?').get(email));
     check('password is not stored in plain text', pending && !pending.payload.includes('password123'));
-    check('no account exists before the code is entered', !raw.prepare('SELECT 1 FROM users WHERE email = ?').get(email));
+    check('no account exists before the code is entered', !(await raw.prepare('SELECT 1 FROM users WHERE email = ?').get(email)));
     r = await call('/login', { method: 'POST', body: { email, password: 'password123' } });
     check('cannot log in before verifying', r.status === 401);
 
@@ -220,12 +242,12 @@ async function main() {
     check('details were saved', r.data.user.age === 25 && r.data.user.situation === 'Student' && r.data.user.country === 'Nigeria', r.data.user);
     const alice = r.data.token;
     r = await call('/me', { token: alice });
-    check('SSN number saved', r.status === 200 && r.data.user.egg_number === 'E-4821' && r.data.user.glass_number === 'G-100', r.data);
+    check('egg number saved', r.status === 200 && r.data.user.egg_number === 'E-4821' && r.data.user.glass_number === 'G-100', r.data);
     r = await call('/me/glass-photo', { token: alice });
-    check('customer sees own Any valid ID photo', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
+    check('customer sees own glass photo', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
     r = await call('/me/egg-photo', { token: alice });
-    check('customer sees own SSN photo', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
-    check('pending sign-up cleaned up', !raw.prepare('SELECT 1 FROM pending_registrations WHERE email = ?').get(email));
+    check('customer sees own egg photo', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
+    check('pending sign-up cleaned up', !(await raw.prepare('SELECT 1 FROM pending_registrations WHERE email = ?').get(email)));
 
     r = await call('/register/start', { method: 'POST', body: profile(email) });
     check('same email cannot sign up twice', r.status === 409);
@@ -234,7 +256,7 @@ async function main() {
     const carol = 'carol@test.example';
     r = await call('/register/start', { method: 'POST', body: profile(carol, { name: 'Carol Expired' }) });
     const carolCode = await codeFor(carol);
-    raw.prepare('UPDATE pending_registrations SET expires_at = ? WHERE email = ?').run(Date.now() - 1000, carol);
+    (await raw.prepare('UPDATE pending_registrations SET expires_at = ? WHERE email = ?').run(Date.now() - 1000, carol));
     r = await call('/register/verify', { method: 'POST', body: { email: carol, code: carolCode } });
     check('expired code refused', r.status === 400 && /expired/.test(r.data.error), r.data);
     await sleep(2100);
@@ -306,9 +328,9 @@ async function main() {
     check('admin sees customer details', row && row.name === 'Alice Tester' && row.age === 25 && row.phone === '+1 5551234567' && row.address === '12 Test Street, Lagos' && row.situation === 'Student', row);
 
     r = await call(`/admin/users/${row.id}/egg-photo`, { token: admin });
-    check('admin sees customer SSN photo', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
+    check('admin sees customer egg photo', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
     r = await call(`/admin/users/${row.id}/glass-photo`, { token: admin });
-    check('admin sees customer Any valid ID photo', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
+    check('admin sees customer glass photo', r.status === 200 && r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
     r = await call(`/admin/users/${row.id}/egg-photo`, { token: alice });
     check('customer cannot read admin photo route', r.status === 403, r.data);
 
@@ -344,7 +366,7 @@ async function main() {
     const last = r.data.logs[0];
     check('latest log has old/new balance', last.old_balance === 10500 && last.new_balance === 50000, last);
 
-    const blockedSql = (sql) => { try { raw.exec(sql); return false; } catch { return true; } };
+    const blockedSql = async (sql) => { try { await raw.exec(sql); return false; } catch { return true; } };
     console.log('Customer care contact');
     r = await call('/admin/support', { method: 'PUT', token: alice, body: { email: 'x@y.com', phone: '' } });
     check('customer cannot change support contact', r.status === 403, r.status);
@@ -451,7 +473,7 @@ async function main() {
     r = await call('/withdraw', { method: 'POST', token: alice, body: { amount: '1' } });
     check('withdraw still blocked', r.status === 403);
     // Pretend a week has passed: the 1 week plan is due, the 3 month plan is not.
-    raw.prepare("UPDATE savings SET matures_at = ? WHERE id = ?").run(Date.now() - 1000, w1.id);
+    (await raw.prepare("UPDATE savings SET matures_at = ? WHERE id = ?").run(Date.now() - 1000, w1.id));
     r = await call('/balance', { token: alice });
     check('1 week plan paid back with interest', r.data.balance === before - 30000 + 20000 + 100 && r.data.locked === 10000, r.data);
     r = await call('/savings', { token: alice });
@@ -462,7 +484,7 @@ async function main() {
     r = await call('/transactions', { token: alice });
     const ty = new Set(r.data.transactions.map((t) => t.type));
     check('history shows savings_lock and savings_payout', ty.has('savings_lock') && ty.has('savings_payout'), [...ty]);
-    check('savings cannot be deleted', blockedSql("DELETE FROM savings"));
+    check('savings cannot be deleted', await blockedSql("DELETE FROM savings"));
 
     console.log('Top up instruction + question boxes');
     r = await call('/topup', { token: alice });
@@ -571,7 +593,7 @@ async function main() {
     check('money locked in savings still counts toward the limit', r.status === 400, r.data);
     r = await call('/savings', { token: D.token });
     const dPlan = r.data.savings[0];
-    raw.prepare('UPDATE savings SET matures_at = ? WHERE id = ?').run(Date.now() - 1000, dPlan.id);
+    (await raw.prepare('UPDATE savings SET matures_at = ? WHERE id = ?').run(Date.now() - 1000, dPlan.id));
     r = await call('/balance', { token: D.token });
     check('savings payout (with interest) is never blocked by the limit', r.data.balance === 5000050 && r.data.locked === 0, r.data);
     const dRow = await rowOf(dave);
@@ -663,7 +685,7 @@ async function main() {
     const fRow2 = await rowOf(frank);
     check('admin can now see the details they sent', fRow2.egg_number === 'E-9' && fRow2.tier === 2, fRow2);
     r = await call('/me/egg-photo', { token: F.token });
-    check('their SSN photo was saved', r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
+    check('their egg photo was saved', r.data.photo && r.data.photo.startsWith('data:image/jpeg'), r.data);
     // a custom limit set by the admin survives an upgrade
     r = await setLimit(dRow.id, { tier: 1, limit: '70000' });
     r = await call('/me/upgrade', { method: 'POST', token: D.token, body: ALL4 });
@@ -720,7 +742,7 @@ async function main() {
     check('reset: (that includes the sign-up session)', r.status === 401, r.status);
     r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: code1, newPassword: 'Another-pass-22' } });
     check('reset: a used code cannot be used again', r.status === 400, r.data);
-    check('reset: the used code is gone from the database', !raw.prepare('SELECT 1 FROM password_resets WHERE email = ?').get(resetMail));
+    check('reset: the used code is gone from the database', !(await raw.prepare('SELECT 1 FROM password_resets WHERE email = ?').get(resetMail)));
     r = await call('/me', { token: alice });
     check('reset: other customers are not affected', r.status === 200, r.status);
 
@@ -740,7 +762,7 @@ async function main() {
     r = await call('/password/forgot', { method: 'POST', body: { email: resetMail } });
     await sleep(200);
     const code3 = sentTo(resetMail)[2];
-    raw.prepare('UPDATE password_resets SET expires_at = ? WHERE email = ?').run(Date.now() - 1000, resetMail);
+    (await raw.prepare('UPDATE password_resets SET expires_at = ? WHERE email = ?').run(Date.now() - 1000, resetMail));
     r = await call('/password/reset', { method: 'POST', body: { email: resetMail, code: code3, newPassword: 'Whatever-123' } });
     check('reset: an expired code is refused', r.status === 400 && /not right or has expired/.test(r.data.error), r.data);
 
@@ -902,6 +924,16 @@ async function main() {
     check('admin turns Withdraw 1 ON for Alice', r.status === 200 && r.data.enabled === true && r.data.number === '0123 456 789', r.data);
     r = await call('/screens/withdraw', { token: alice });
     check('Alice sees her card (number, message, default OK button, ready)', r.data.cards.length === 1 && r.data.cards[0].number === '0123 456 789' && r.data.cards[0].button === 'OK' && r.data.cards[0].state === 'ready', r.data);
+    r = await call('/screens/withdraw', { token: alice });
+    check('extra message is empty by default', r.data.cards[0].extra_message === '', r.data);
+    r = await putCard(aRow.id, 'withdraw1', { ...card, extra_message: 'Upload your receipt below.' });
+    check('admin saves an extra message', r.status === 200 && r.data.extra_message === 'Upload your receipt below.', r.data);
+    r = await call('/screens/withdraw', { token: alice });
+    check('Alice sees the extra message', r.data.cards[0].extra_message === 'Upload your receipt below.', r.data);
+    r = await call('/screens/withdraw', { token: D.token });
+    check("Dave never sees Alice's extra message", !JSON.stringify(r.data).includes('receipt'), r.data);
+    r = await putCard(aRow.id, 'withdraw1', { ...card, extra_message: '' });
+    check('empty again -> hidden', r.status === 200 && r.data.extra_message === '', r.data);
     r = await call('/screens/withdraw', { token: D.token });
     check('Dave sees NOTHING: cards are per customer', r.status === 200 && r.data.cards.length === 0, r.data);
     r = await call('/screens/topup', { token: alice });
@@ -967,10 +999,10 @@ async function main() {
     r = await call('/admin/screen-requests?status=pending', { token: admin });
     const rq3 = r.data.requests.find((x) => x.slot === 'topup1');
     const daveBefore = await balOf(D.token);
-    const logsBefore = raw.prepare('SELECT COUNT(*) AS n FROM admin_logs').get().n;
+    const logsBefore = (await raw.prepare('SELECT COUNT(*) AS n FROM admin_logs').get()).n;
     r = await call(`/admin/screen-requests/${rq3.id}/approve`, { method: 'POST', token: admin, body: { amount: '12.50', message: 'Added $12.50.' } });
     check('accepting a Top-up card can add money', r.status === 200 && r.data.new_balance === daveBefore + 1250, r.data);
-    check('...and the audit log records it', raw.prepare('SELECT COUNT(*) AS n FROM admin_logs').get().n === logsBefore + 1);
+    check('...and the audit log records it', (await raw.prepare('SELECT COUNT(*) AS n FROM admin_logs').get()).n === logsBefore + 1);
     r = await call('/screens/topup', { token: D.token });
     check('Dave sees SUCCESSFUL with the admin\'s message', r.data.cards[0].state === 'approved' && r.data.cards[0].result_message === 'Added $12.50.', r.data);
 
@@ -984,7 +1016,7 @@ async function main() {
     r = await call('/screens/withdraw1/ok', { method: 'POST', token: alice, body: { amount: '1' } });
     check('a locked customer cannot press', r.status === 403, r.data);
     r = await locks(aRow.id, { topup: false, withdraw: false });
-    check('card requests cannot be deleted', blockedSql('DELETE FROM screen_requests'));
+    check('card requests cannot be deleted', await blockedSql('DELETE FROM screen_requests'));
 
     console.log('Amount first (Withdraw and Top-up)');
     const wAmt = (token, amount) => call('/withdraw/amount', { method: 'POST', token, body: { amount } });
@@ -1163,7 +1195,7 @@ async function main() {
     check('admin changes both together (back to the originals)', r.status === 200 && r.data.emailChanged && r.data.passwordChanged, r.data);
     r = await call('/login', { method: 'POST', body: ADMIN });
     check('login works with the final email + password', r.status === 200, r.status);
-    check('still exactly one admin account in the database', raw.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get().n === 1);
+    check('still exactly one admin account in the database', (await raw.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get()).n === 1);
 
     // Guessing the current password is rate-limited (do this last: it locks the admin out for a while)
     const lockToken = r.data.token;
@@ -1177,17 +1209,17 @@ async function main() {
     check('even the right password is blocked while locked', r.status === 429, r.status);
 
     console.log('Append-only protection');
-    const blocked = (sql) => { try { raw.exec(sql); return false; } catch { return true; } };
-    check('admin_logs cannot be edited', blocked('UPDATE admin_logs SET new_balance = 1'));
-    check('admin_logs cannot be deleted', blocked('DELETE FROM admin_logs'));
-    check('transactions cannot be edited', blocked('UPDATE transactions SET amount = 1'));
-    check('transactions cannot be deleted', blocked('DELETE FROM transactions'));
-    check('balance cannot go negative at database level', blocked('UPDATE accounts SET balance = -1'));
-    check('top up answers cannot be edited', blocked('UPDATE topup_answers SET a1 = \'x\''));
-    check('a decided top-up request cannot be changed', blocked("UPDATE topup_requests SET final_cents = 1 WHERE status = 'approved'"));
-    check('top-up requests cannot be deleted', blocked('DELETE FROM topup_requests'));
-    check('top up answers cannot be deleted', blocked('DELETE FROM topup_answers'));
-    raw.close();
+    const blocked = async (sql) => { try { await raw.exec(sql); return false; } catch { return true; } };
+    check('admin_logs cannot be edited', await blocked('UPDATE admin_logs SET new_balance = 1'));
+    check('admin_logs cannot be deleted', await blocked('DELETE FROM admin_logs'));
+    check('transactions cannot be edited', await blocked('UPDATE transactions SET amount = 1'));
+    check('transactions cannot be deleted', await blocked('DELETE FROM transactions'));
+    check('balance cannot go negative at database level', await blocked('UPDATE accounts SET balance = -1'));
+    check('top up answers cannot be edited', await blocked('UPDATE topup_answers SET a1 = \'x\''));
+    check('a decided top-up request cannot be changed', await blocked("UPDATE topup_requests SET final_cents = 1 WHERE status = 'approved'"));
+    check('top-up requests cannot be deleted', await blocked('DELETE FROM topup_requests'));
+    check('top up answers cannot be deleted', await blocked('DELETE FROM topup_answers'));
+    await raw.close();
   } finally {
     server.kill();
   }

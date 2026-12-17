@@ -165,15 +165,15 @@ export default function AdminPanel({ user: me, onUserChange }) {
                   <div><dt>Situation</dt><dd>{user.situation}</dd></div>
                   <div><dt>Level</dt><dd>{tierLine(user)}</dd></div>
                   <div><dt>Holds</dt><dd>{usd(user.held)}</dd></div>
-                  <div><dt>SSN number</dt><dd>{user.egg_number || '-'}</dd></div>
-                  <div><dt>Any valid ID number</dt><dd>{user.glass_number || '-'}</dd></div>
+                  <div><dt>Egg number</dt><dd>{user.egg_number || '-'}</dd></div>
+                  <div><dt>Glass number</dt><dd>{user.glass_number || '-'}</dd></div>
                   <div className="full"><dt>Address</dt><dd>{user.address}</dd></div>
                   <div className="full"><dt>Joined</dt><dd>{when(user.created_at)}</dd></div>
                 </dl>
                 {(eggPhoto || glassPhoto) && (
                   <div className="photo-pair">
-                    {eggPhoto && <div><p className="muted small-text">SSN photo (tap to enlarge)</p><PhotoThumb src={eggPhoto} alt="SSN photo" size={72} /></div>}
-                    {glassPhoto && <div><p className="muted small-text">Any valid ID photo (tap to enlarge)</p><PhotoThumb src={glassPhoto} alt="Any valid ID photo" size={72} /></div>}
+                    {eggPhoto && <div><p className="muted small-text">Egg photo (tap to enlarge)</p><PhotoThumb src={eggPhoto} alt="Egg photo" size={72} /></div>}
+                    {glassPhoto && <div><p className="muted small-text">Glass photo (tap to enlarge)</p><PhotoThumb src={glassPhoto} alt="Glass photo" size={72} /></div>}
                   </div>
                 )}
 
@@ -750,7 +750,7 @@ function CustomerCards({ user, onChanged }) {
     setSlot(c.slot); setMsg(null);
     setForm({
       enabled: !!c.enabled, title: c.title || '', message: c.message || '', number: c.number || '', button: c.button || 'OK',
-      success_message: c.success_message || '', failed_message: c.failed_message || '',
+      success_message: c.success_message || '', failed_message: c.failed_message || '', extra_message: c.extra_message || '',
     });
   }
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
@@ -806,8 +806,11 @@ function CustomerCards({ user, onChanged }) {
           <span className="muted small-text">Customer status: <strong>{STATE_TEXT[current.state]}</strong></span>
           <div className="field"><label htmlFor="cc-title">Title</label><input id="cc-title" maxLength={80} value={form.title} onChange={set('title')} /></div>
           <div className="field"><label htmlFor="cc-msg">Message</label><textarea id="cc-msg" rows={4} maxLength={1000} value={form.message} onChange={set('message')} /></div>
-          <div className="field"><label htmlFor="cc-num">Number in the dotted box <span className="muted small-text">(has a Copy button)</span></label><input id="cc-num" maxLength={60} value={form.number} onChange={set('number')} /></div>
+          <div className="field"><label htmlFor="cc-num">Number or code in the dotted box <span className="muted small-text">(has a Copy button)</span></label><input id="cc-num" maxLength={200} autoCapitalize="off" autoCorrect="off" spellCheck={false} value={form.number} onChange={set('number')} /></div>
           <div className="field"><label htmlFor="cc-btn">Button text</label><input id="cc-btn" maxLength={24} value={form.button} onChange={set('button')} placeholder="OK" /></div>
+          {slot.startsWith('withdraw') && (
+            <div className="field"><label htmlFor="cc-extra">Extra message <span className="muted small-text">(shown just above the upload box; leave empty to show nothing)</span></label><textarea id="cc-extra" rows={3} maxLength={1000} value={form.extra_message} onChange={set('extra_message')} /></div>
+          )}
           <div className="field"><label htmlFor="cc-ok">Message when Successful</label><textarea id="cc-ok" rows={2} maxLength={500} value={form.success_message} onChange={set('success_message')} placeholder="Successful." /></div>
           <div className="field"><label htmlFor="cc-no">Message when Failed</label><textarea id="cc-no" rows={2} maxLength={500} value={form.failed_message} onChange={set('failed_message')} placeholder="Failed." /></div>
           <Notice msg={msg} />

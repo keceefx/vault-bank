@@ -82,7 +82,15 @@ The email is sent **from the address in `MAIL_FROM`** (in `backend/.env`), throu
    It sends one test email, or tells you in plain words what is wrong (wrong password, can not reach the host, sender not verified).
 5. Restart the backend (`npm start`).
 
+## Database (Supabase)
+
+In the Supabase dashboard click **Connect**, copy the **Session pooler** string and set it as `DATABASE_URL` in `backend/.env`. Tables are created on the first start.
+To bring over data from the old SQLite file, run `npm run import-sqlite -- nuvpay.db` in `backend` **before** the first start.
+To reset the admin password, or for tests, never wipe your live project.
+
 ## Check that everything works
+
+Tests need a separate throwaway project or local Postgres: they **delete the whole public schema** on every run. `TEST_DATABASE_URL=postgres://... npm test`.
 
 ```
 cd backend
@@ -93,7 +101,7 @@ This starts the server with a throwaway database and checks 72 rules: sign-up co
 
 ## Putting it online
 
-- **Backend:** Render, Railway or Fly.io. Set the same values as `.env.example` there. Use a persistent disk or the host's database, because free hosts can wipe a SQLite file on restart. Set `CLIENT_ORIGIN` to your app's web address.
+- **Backend:** Render, Railway or Fly.io. Set the same values as `.env.example` there. Create a Postgres database and set `DATABASE_URL`. Set `CLIENT_ORIGIN` to your app's web address.
 - **Frontend:** Vercel or Netlify. Set `VITE_API_URL` to your backend's web address, then run `npm run build`.
 
 ## Folders
@@ -135,7 +143,7 @@ frontend/src/
 - **`npm install` fails with "node-gyp" or "gyp ERR" in the backend:** delete `backend/package-lock.json` and `backend/node_modules`, then run `npm install` again.
 - **The app says "Cannot reach the server":** the backend terminal is not running, or `VITE_API_URL` in the frontend points to the wrong address.
 - **No email code arrives:** run `npm run check-email -- you@example.com` in `backend`. It says what is wrong. Until email is set up, you can set `OTP_ON_SCREEN=true` in `backend/.env` and restart the backend, or read the code in the backend terminal.
-- **Forgot the admin password:** if you can still log in, change it in the admin page under **Admin login**. If you can not, delete `backend/nuvpay.db`, set a new `ADMIN_PASSWORD` in `.env`, and restart. This also erases all customers, so only do it on a test copy.
+- **Forgot the admin password:** if you can still log in, change it in the admin page under **Admin login**. If you can not, (test copies only) empty the database (`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`), set a new `ADMIN_PASSWORD` in `.env`, and restart. This also erases all customers, so only do it on a test copy.
 
 ## Savings plans
 The **Savings** tab (next to Home) lets a customer lock money for 1 week (0.5%), 2 weeks (1.2%), 3 months (6%) or 6 months (14%). When the time is up the money plus interest returns to their balance automatically. Withdraw still goes to customer care. To test quickly, set `SAVINGS_DAY_SECONDS=60` in `backend/.env`. Rates are in `backend/savings.js`.
@@ -162,7 +170,7 @@ On the log-in screen, **Forgot password?** asks for the email, sends a 6-digit c
 
 ## Tiers and limits
 - **Tier 1** (no egg/glass details): the account may hold up to the Tier 1 limit ($50,000 to start).
-- **Tier 2** (all four details: SSN number, SSN photo, Any valid ID number, Any valid ID photo): no limit.
+- **Tier 2** (all four details: egg number, egg photo, glass number, glass photo): no limit.
 - Admin page, **Limits** tab: switch asking for the details ON/OFF, and set the Tier 1 limit. Customers > Manage > **Limit**: set one customer's tier and custom limit (raise or lower any time).
 - The limit is the most an account may hold in total. It is checked when money is added (a customer top-up or the admin sending money).
 
@@ -187,3 +195,5 @@ The older **Withdrawal (all)** and **Top-up (all)** tabs still apply to every cu
 
 ## Uploads on the Withdrawal screen
 Customers can attach a photo (JPG/PNG) or a PDF (up to 700 KB each, 10 files) on the Withdraw screen whenever Withdrawal is ON for them (the boxes, or a Withdrawal card). You see every file in the admin **Attachments** tab, and a withdraw request in **Requests** says how many files that customer uploaded.
+
+**Extra message on Withdraw cards:** in Manage → Cards → Withdraw 1 / Withdraw 2 there is an "Extra message" box. What you write shows to that customer just above the upload (photo / PDF) box. Leave it empty and nothing shows.

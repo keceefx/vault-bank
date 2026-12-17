@@ -1,6 +1,6 @@
 # HANDOFF: read this first (for the next AI or developer)
 
-Nuvpay: a small banking demo. `backend/` is Node + Express + SQLite (better-sqlite3). `frontend/` is React + Vite.
+Nuvpay: a small banking demo. `backend/` is Node + Express + Postgres (pg; schema in backend/schema.sql). `frontend/` is React + Vite.
 Money is stored in cents. Read `README.md` for how to run it.
 
 ## State at this checkpoint
@@ -30,7 +30,7 @@ attachments (photo/PDF), admin login change (email/password), savings plans, ema
 
 ## How to run the tests (and a sandbox tip)
 `cd backend && npm install && npm test`. If you cannot install packages (no network), the tests need express, cors, dotenv,
-jsonwebtoken, bcryptjs, nodemailer, better-sqlite3. On Node 22 you can stand in for better-sqlite3 with `node:sqlite`.
+jsonwebtoken, bcryptjs, nodemailer, better-sqlite3. Tests also need pg and TEST_DATABASE_URL (a throwaway Postgres database, wiped on each run).
 
 ## Latest request (done): top-up approval + locks
 * `POST /deposit` now creates a PENDING request (`backend/topups.js`, table `topup_requests`). Admin: `GET /admin/topup-requests`, `POST .../:id/approve` (optional amount + note), `POST .../:id/decline`.
